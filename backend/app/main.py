@@ -58,6 +58,77 @@ def build_scenario(data: Scenario):
     return result
 
 
+@app.get("/scenario/{scenario_name}")
+def get_scenario(scenario_name: str):
+    query_nodes = """
+    MATCH (s:Scenario {name:$scenario_name})-[:CONTAINS]->(n)
+    RETURN n.name AS name, labels(n) AS labels
+    """
+
+    query_rels = """
+    MATCH (s:Scenario {name:$scenario_name})-[:CONTAINS]->(a)-[r]->(b)
+    RETURN a.name AS from, type(r) AS rel, b.name AS to
+    """
+
+    try:
+        nodes = neo4j_db.run_query(query_nodes, {"scenario_name": scenario_name})
+        rels = neo4j_db.run_query(query_rels, {"scenario_name": scenario_name})
+        return {"nodes": nodes, "relationships": rels}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.delete("/scenario/{scenario_name}")
+def delete_scenario(scenario_name: str):
+    try:
+        builder.graph.delete_scenario_and_contents(scenario_name)
+        return {"status": "scenario deleted"}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.delete("/graph/clear")
+def clear_graph():
+    try:
+        # remove everything in the database
+        neo4j_db.run_query("MATCH (n) DETACH DELETE n")
+
+        # verify
+        res = neo4j_db.run_query("MATCH (n) RETURN count(n) AS cnt")
+        return {"status": "cleared", "verify": res}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/node/count/{name}")
+def node_count(name: str):
+    try:
+        query = "MATCH (n {name:$name}) RETURN count(n) AS cnt"
+        res = neo4j_db.run_query(query, {"name": name})
+        return {"value": res}
+    except Exception as e:
+        return {"error": str(e)}
+
+
+@app.get("/scenarios")
+def list_scenarios():
+    """List all Scenario nodes with counts of contained nodes and relationships."""
+    try:
+        query = """
+        MATCH (s:Scenario)
+        OPTIONAL MATCH (s)-[:CONTAINS]->(n)
+        OPTIONAL MATCH (s)-[:CONTAINS]->(a)-[r]->(b)
+        WITH s, COUNT(DISTINCT n) AS nodeCount, COUNT(r) AS relCount
+        RETURN s.name AS name, nodeCount AS nodes, relCount AS relationships
+        ORDER BY s.name
+        """
+
+        res = neo4j_db.run_query(query)
+        return {"value": res}
+    except Exception as e:
+        return {"error": str(e)}
+
+
 
 # Links You Use
 

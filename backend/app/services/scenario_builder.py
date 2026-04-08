@@ -18,7 +18,6 @@ class ScenarioBuilder:
 
 
     def create_node(self, node_type, name):
-
         if node_type == "User":
 
             try:
@@ -26,7 +25,8 @@ class ScenarioBuilder:
             except:
                 pass
 
-            self.graph.create_user_node(name)
+            # create user node scoped to scenario when available
+            self.graph.create_user_node(name, getattr(self, "_current_scenario", None))
 
 
         elif node_type == "Role":
@@ -41,20 +41,41 @@ class ScenarioBuilder:
             except:
                 pass
 
-            self.graph.create_role_node(name)
+            # create role node scoped to scenario when available
+            self.graph.create_role_node(name, getattr(self, "_current_scenario", None))
 
 
     def create_relationship(self, source, target):
-
-        self.graph.create_relationship(source, target)
+        # create relationship scoped to current scenario context if set
+        self.graph.create_relationship(source, target, getattr(self, "_current_scenario", None))
 
 
     def build_scenario(self, scenario):
+        scenario_name = scenario["scenario_name"]
 
+        # 1. Create Scenario Node
+        self.graph.create_scenario_node(scenario_name)
+
+        # 2. Create Nodes
         for node in scenario["nodes"]:
-            self.create_node(node["type"], node["name"])
 
+            if node["type"] == "User":
+                self.create_node("User", node["name"])
+                self.graph.create_user_node(node["name"], scenario_name)
+
+            elif node["type"] == "Role":
+                self.create_node("Role", node["name"])
+                self.graph.create_role_node(node["name"], scenario_name)
+
+            # Link node to scenario
+            self.graph.link_to_scenario(scenario_name, node["name"])
+
+        # 3. Create Relationships (SCENARIO-SAFE)
         for rel in scenario["relationships"]:
-            self.create_relationship(rel["from"], rel["to"])
+            self.graph.create_relationship(
+                rel["from"],
+                rel["to"],
+                scenario_name
+            )
 
         return {"status": "scenario built"}
