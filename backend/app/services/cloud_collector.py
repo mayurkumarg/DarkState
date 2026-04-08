@@ -1,4 +1,5 @@
 import boto3
+from botocore.config import Config
 from app.graph.graph_builder import GraphBuilder
 
 
@@ -12,7 +13,8 @@ class CloudCollector:
             endpoint_url="http://localhost:4566",
             aws_access_key_id="test",
             aws_secret_access_key="test",
-            region_name="us-east-1"
+            region_name="us-east-1",
+            config=Config(connect_timeout=2, read_timeout=2, retries={"max_attempts": 0})
         )
 
         # graph builder

@@ -1,9 +1,40 @@
+# Python
 venv/
 .venv/
-node_modules/
 __pycache__/
 *.pyc
+*.pyo
+*.pyd
+*.egg-info/
+dist/
+build/
+
+# Environment
 .env
+
+# macOS
 .DS_Store
+
+# Windows scripts
 *.bat
+
+# Claude memory
 .claude/
+
+# Node
+node_modules/
+
+# Logs
+*.log
+
+# Docker
+*.dockerignore
+
+# IDE
+.vscode/
+.idea/
+
+# Test cache
+.pytest_cache/
+.coverage
+htmlcov/
