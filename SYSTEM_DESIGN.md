@@ -70,64 +70,65 @@ The system answers one core question:
 The backbone of the system. Handles all HTTP requests and routes them to the
 correct business logic layer.
 
-**Current endpoints:**
+**All endpoints (live):**
 ```
-GET    /                      Health check
-GET    /test-neo4j             Test Neo4j connection
-GET    /cloud/users            Fetch IAM users from LocalStack → store in Neo4j
-GET    /cloud/roles            Fetch IAM roles from LocalStack → store in Neo4j
-GET    /build-relationships    Create hardcoded test CAN_ASSUME chain
-POST   /scenario/build         Build a named attack scenario
-GET    /scenarios              List all scenarios with node + relationship counts
-GET    /scenario/{name}        Get all nodes and relationships of a scenario
-DELETE /scenario/{name}        Delete a scenario and its nodes
-DELETE /graph/clear            Wipe entire Neo4j graph
-```
-
-**Planned endpoints (novel features):**
-```
-GET    /attack-path/{username}           Find shortest escalation path to AdminRole
-GET    /blast-radius/{username}          Blast radius score for a compromised identity
-GET    /minimum-cut?target=AdminRole     Minimum permissions to remove to break all paths
-POST   /simulate                         Predict risk of a hypothetical permission change
-GET    /compare?a=ScenA&b=ScenB          Side-by-side scenario risk comparison
-POST   /delta                            Attack surface diff between two scenarios
+GET    /                                  Health check
+GET    /scenarios                         List all scenarios with node + relationship counts
+GET    /scenario/{name}                   Get all nodes and relationships of a scenario
+POST   /scenario/build                    Build a named attack scenario from JSON
+DELETE /scenario/{name}                   Delete a scenario and all its nodes
+GET    /cloud/users                       Fetch IAM users from LocalStack
+GET    /cloud/roles                       Fetch IAM roles from LocalStack
+POST   /cloud/collect                     Full IAM collection → build graph from LocalStack
+GET    /graph                             All nodes + edges (scenario-scoped)
+DELETE /graph/clear                       Wipe entire Neo4j graph
+GET    /attack-path/{username}            All paths user→AdminRole, permission-verified
+GET    /blast-radius/{username}           Blast radius score 0–100
+GET    /minimum-cut?target=AdminRole      Two-phase min-cut + AWS CLI fix commands
+POST   /simulate                          Hypothetical edge what-if analysis
+POST   /delta                             Attack surface diff between two scenarios
+POST   /parse-policy                      Parse IAM policy JSON, detect escalation methods
 ```
 
 ---
 
 ### 3.2 CloudCollector (services/cloud_collector.py)
 
-Connects to LocalStack IAM via boto3 and fetches real IAM entities.
-Stores each entity as a graph node in Neo4j.
+Connects to LocalStack IAM via boto3, parses real IAM policies,
+and builds the full privilege graph in Neo4j.
 
 ```
 CloudCollector
 │
 ├── __init__()
 │     └── boto3.client("iam", endpoint_url="http://localhost:4566")
-│           connect_timeout = 2s
-│           read_timeout    = 2s
-│           retries         = 0
+│           connect_timeout = 2s, retries = 0
 │
-├── list_users()
-│     ├── iam.list_users()              → LocalStack
-│     └── graph.create_user_node(name)  → Neo4j
+├── list_users()       → User nodes in Neo4j
+├── list_roles()       → Role nodes in Neo4j
 │
-├── list_roles()
-│     ├── iam.list_roles()              → LocalStack
-│     └── graph.create_role_node(name)  → Neo4j
+├── collect_trust_policies(role_names)
+│     └── parse AssumeRolePolicyDocument for each role
+│           → CAN_ASSUME edges for allowed principals
 │
-└── create_test_relationships()
-      └── DevUser → SupportRole → AdminRole  (hardcoded test chain)
+├── collect_role_policies(role_names)
+│     ├── _get_all_policies_for_role()   (inline + attached managed)
+│     ├── parse_policy()                 → detect escalation methods
+│     │     → CAN_ESCALATE edge per detected method + full metadata
+│     ├── extract_resource_names()
+│     │     → Resource nodes + HAS_ACCESS edges
+│     └── store allowed_permissions list on each role node
+│
+└── collect_and_build()  ← full pipeline
+      users → roles → trust policies → role policies
 ```
 
 ---
 
 ### 3.3 ScenarioBuilder (services/scenario_builder.py)
 
-Builds named attack scenarios. Writes to both LocalStack (simulation) and Neo4j (graph).
-LocalStack writes are non-blocking — if LocalStack is down, graph still gets written.
+Builds named attack scenarios from JSON definition.
+Writes to both LocalStack (non-blocking) and Neo4j.
 
 ```
 ScenarioBuilder.build_scenario(data)
@@ -136,40 +137,58 @@ ScenarioBuilder.build_scenario(data)
 │
 ├── for each node in data["nodes"]:
 │     ├── iam.create_user/role()                → LocalStack (try/except, 2s timeout)
-│     ├── graph.create_user/role_node(name)     → Neo4j
+│     ├── graph.create_user/role_node(
+│     │       name, scenario,
+│     │       allowed_permissions=node["permissions"]  ← optional
+│     │   )                                     → Neo4j
 │     └── graph.link_to_scenario(scenario,name) → Neo4j
 │
 └── for each relationship in data["relationships"]:
-      └── graph.create_relationship(from, to, scenario) → Neo4j
-            MERGE (a)-[:CAN_ASSUME]->(b)
+      ├── type="CAN_ASSUME"    → create_relationship()
+      ├── type="CAN_ESCALATE"  → create_escalation_edge(method_id, metadata from registry)
+      └── type="HAS_ACCESS"    → create_access_relationship()
 ```
 
 ---
 
 ### 3.4 GraphBuilder (graph/graph_builder.py)
 
-The only layer that writes Cypher queries to Neo4j.
-All other components go through GraphBuilder — nothing writes to Neo4j directly.
+The only layer that writes Cypher to Neo4j. All other components go through here.
 
 ```
 GraphBuilder
 │
-├── create_user_node(name, scenario)
-│     MERGE (u:User {name: $name})
+├── create_user_node(name, scenario, allowed_permissions=None)
+│     MERGE (u:User {name, scenario})
+│     SET u.allowed_permissions = [...]   ← if provided
 │
-├── create_role_node(name, scenario)
-│     MERGE (r:Role {name: $name})
+├── create_role_node(name, scenario, allowed_permissions=None)
+│     MERGE (r:Role {name, scenario})
+│     SET r.allowed_permissions = [...]   ← if provided
+│
+├── create_resource_node(name, resource_type, scenario)
+│     MERGE (r:Resource {name, resource_type, scenario})
 │
 ├── create_scenario_node(name)
-│     MERGE (s:Scenario {name: $name})
+│     MERGE (s:Scenario {name})
 │
-├── link_to_scenario(scenario, node)
-│     MATCH (n {name: $node}), (s:Scenario {name: $scenario})
-│     MERGE (n)-[:BELONGS_TO]->(s)
+├── link_to_scenario(scenario, node_name)
+│     MERGE (s)-[:CONTAINS]->(n)
 │
-└── create_relationship(source, target, scenario)
-      MATCH (a {name: $source}), (b {name: $target})
-      MERGE (a)-[:CAN_ASSUME]->(b)
+├── create_relationship(source, target, scenario)
+│     MERGE (a)-[:CAN_ASSUME]->(b)
+│
+├── create_escalation_edge(source, target, method_id, method_name,
+│                          permissions, severity, effort_score, scenario)
+│     MERGE (a)-[e:CAN_ESCALATE {method_id}]->(b)
+│     SET e.method_name, e.permissions, e.severity, e.effort_score
+│
+├── create_access_relationship(source, target, scenario)
+│     MERGE (a)-[:HAS_ACCESS]->(b)
+│
+└── delete_scenario_and_contents(scenario_name)
+      MATCH (n {scenario}) DETACH DELETE n
+      MATCH (s:Scenario {name}) DETACH DELETE s
 ```
 
 ---
@@ -186,62 +205,68 @@ Neo4jConnection
 
 ---
 
-### 3.6 PolicyParser (parsers/policy_parser.py) — Planned
+### 3.6 PolicyParser (parsers/policy_parser.py)
 
-Parses IAM JSON policy documents and extracts structured permission data.
+Parses IAM JSON policy documents and detects escalation methods.
 
 ```
-Input:
-{
-  "Effect": "Allow",
-  "Action": ["s3:GetObject", "iam:*"],
-  "Resource": "arn:aws:s3:::customer-data/*"
+Input:  raw IAM policy document (dict)
+Output: {
+  "statement_count": int,
+  "statements": [...],
+  "escalation_methods": [{ method_id, name, permissions_found, severity }],
+  "dangerous_patterns": [...],
+  "risk_level": "CRITICAL|HIGH|MEDIUM|LOW"
 }
 
-Output:
-{
-  "allowed_actions": ["s3:GetObject", "iam:*"],
-  "resources": ["arn:aws:s3:::customer-data/*"],
-  "has_wildcard": true,
-  "is_admin_equivalent": true
-}
+escalation_registry.py — method_id lookup table
+  12 methods: CreatePolicyVersion, SetDefaultPolicyVersion, EC2+PassRole,
+              CreateAccessKey, AttachGroupPolicy, AttachRolePolicy,
+              PutRolePolicy, Lambda+PassRole, Glue+PassRole,
+              CloudFormation+PassRole, CodeStar+PassRole, SageMaker+PassRole
+  Each entry: name, permissions[], severity, effort_score, aws_fix command
 ```
 
 ---
 
-### 3.7 Analysis Layer (analysis/) — Planned
+### 3.7 Analysis Layer (analysis/)
 
 Five modules implementing the core novel features:
 
 ```
 attack_paths.py
-  → MATCH path = shortestPath((u:User {name:$user})-[:CAN_ASSUME*]->(r:Role {name:'AdminRole'}))
-  → Returns: path nodes, edges, hop count per path
+  → MATCH path = allShortestPaths(
+        (u:User {name, scenario})-[:CAN_ASSUME|CAN_ESCALATE*1..15]->
+        (r:Role {name:'AdminRole', scenario})
+    )
+    WHERE ALL(i IN range(...) WHERE
+        type(rel) <> 'CAN_ESCALATE'
+        OR source_node.allowed_permissions IS NULL
+        OR ALL(p IN rel.permissions WHERE p IN source_node.allowed_permissions)
+    )
+  → Returns: paths sorted by effort_score, per-hop method details, risk level
 
 blast_radius.py
-  → MATCH (u {name:$user})-[:CAN_ASSUME*]->(n)
-  → Count reachable nodes
-  → score = (roles × 15) + (resources × 25) + (50 if AdminRole reachable) + (10 if ≤2 hops)
-  → Risk level: 0-30 LOW, 31-60 MEDIUM, 61-85 HIGH, 86-100 CRITICAL
+  → Three sub-queries: reachable roles, reachable resources, hops to AdminRole
+  → score_breakdown: breadth_score (0-45) + proximity_score (0-45) + resource_score (0-10)
+  → Risk: 0-30 LOW, 31-60 MEDIUM, 61-85 HIGH, 86-100 CRITICAL
 
-min_cut.py
-  → Find all paths to target role
-  → For each edge, count how many paths pass through it
-  → Greedy selection of edges covering most paths
-  → Return minimum set of edges to remove
+min_cut.py (Two-Phase Choke Point Algorithm)
+  → Phase 1: greedy set cover over CAN_ESCALATE edges only (surgical permission revocation)
+  → Phase 2: greedy set cover over remaining paths using CAN_ASSUME edges (trust policy cuts)
+  → prefer_target_adjacent: tie-break by cutting edge closest to AdminRole
+  → AWS CLI fix command attached to each cut from escalation_registry
 
 delta.py
-  → Query attack paths in scenario_a
-  → Query attack paths in scenario_b
-  → Set difference → new_paths, resolved_paths
-  → net_change = len(new) - len(resolved)
+  → Query all paths in scenario_a and scenario_b
+  → new_paths = in B not in A, resolved_paths = in A not in B
+  → regression = True if net_change > 0
 
 simulation.py
-  → Add hypothetical edge to Neo4j (temp node label)
-  → Run attack_paths analysis on modified graph
-  → Compare with baseline
-  → Delete temp edge
-  → Return only newly introduced paths
+  → Add hypothetical edge to Neo4j with temp=True flag
+  → Run attack_paths on modified graph
+  → Compare with baseline → return only newly introduced paths
+  → DELETE temp edge (always cleaned up)
 ```
 
 ---
@@ -272,28 +297,41 @@ Output:
 
 ---
 
-### 3.9 React Frontend (frontend/src/) — Planned
+### 3.9 React Frontend (frontend/src/)
 
 ```
+ScenarioContext.js
+  → Global active scenario state shared across all pages via useScenario()
+  → Fetches scenario list on mount, fetches user list when scenario changes
+
+App.js
+  → BrowserRouter + ScenarioProvider wrapping all pages
+  → Sidebar with active scenario picker (dropdown)
+  → Dark GitHub-style theme
+
 Pages:
-  Dashboard        → all scenarios listed as cards with risk summary
-  ScenarioBuilder  → form to add nodes and relationships, POST /scenario/build
-  AttackPaths      → Cytoscape.js graph for a selected scenario
-  BlastRadius      → enter username → blast radius score + reachable node graph
-  Compare          → two scenario dropdowns → side-by-side diff
+  Dashboard.js     → Custom scenario builder: name input + JSON textarea
+                     Scenarios table: name, node count, rel count, active/delete
+  GraphView.js     → Raw Cytoscape.js (not react-cytoscapejs)
+                     destroy+recreate on each Load Graph click
+                     auto-reload when active scenario changes
+                     edge colors: blue=CAN_ASSUME, red=CAN_ESCALATE, green=HAS_ACCESS
+                     CAN_ESCALATE edges show method name label
+                     side-by-side compare mode: Before Cut vs After Min-Cut
+  AttackPaths.js   → User buttons from scenario context
+                     per-hop step detail: from→to, edge type, method, effort
+  BlastRadius.js   → Score circle (colored by risk), breakdown bars A+B+C
+                     reachable roles + resources lists
+  MinCut.js        → Phase 1 escalation cuts + Phase 2 assume cuts
+                     AWS CLI fix command per cut
+                     Before Cut / After Cut / Compare Side by Side navigation
+  PolicyParser.js  → Paste IAM policy JSON
+                     detect escalation methods, dangerous patterns, risk level
 
-Components:
-  GraphView        → Cytoscape.js canvas, color coded nodes
-                     red = AdminRole, orange = Role, blue = User, purple = Resource
-  NodePanel        → right sidebar, selected node details + blast radius score
-  RiskBadge        → LOW (green) / MEDIUM (yellow) / HIGH (orange) / CRITICAL (red)
-  ScenarioCard     → scenario name, node count, attack path count, risk level
-  AttackPathList   → sorted list of paths by risk score
-
-API Layer:
-  client.js        → base fetch wrapper, reads REACT_APP_API_URL from .env
-  scenarios.js     → buildScenario, listScenarios, getScenario, deleteScenario
-  analysis.js      → getAttackPaths, getBlastRadius, simulate, compare, getDelta
+api.js (axios):
+  getScenarios, buildScenario, deleteScenario, getScenarioDetail
+  getGraphData, getAttackPaths, getBlastRadius, getMinCut
+  parsePolicy, collectCloud
 ```
 
 ---
@@ -303,36 +341,50 @@ API Layer:
 ### Node Types
 
 ```
-(:User   {name: string})          → IAM User
-(:Role   {name: string})          → IAM Role
-(:Resource {name: string})        → S3 Bucket or other AWS resource (planned)
-(:Scenario {name: string})        → Named attack scenario container
+(:User     {name: string, scenario: string, allowed_permissions: [string]})
+(:Role     {name: string, scenario: string, allowed_permissions: [string]})
+(:Resource {name: string, scenario: string, resource_type: string})
+(:Scenario {name: string})
+
+allowed_permissions — list of IAM actions this identity actually holds
+                      e.g. ["iam:CreatePolicyVersion", "ec2:RunInstances"]
+                      NULL = no permission check enforced (edge always valid)
 ```
 
 ### Edge Types
 
 ```
-(:User)-[:CAN_ASSUME]->(:Role)            → User can assume this role
-(:Role)-[:CAN_ASSUME]->(:Role)            → Role can assume another role (chaining)
-(:Role)-[:CAN_ACCESS]->(:Resource)        → Role has access to this resource (planned)
-(:Role)-[:HAS_POLICY]->(:Policy)          → Role is attached to this policy (planned)
-(:User|Role)-[:BELONGS_TO]->(:Scenario)   → Node belongs to a named scenario
+(:User|Role)-[:CAN_ASSUME]->(:Role)
+  → sts:AssumeRole is allowed (from trust policy)
+
+(:User|Role)-[:CAN_ESCALATE {
+    method_id:    int,
+    method_name:  string,
+    permissions:  [string],   ← required permissions for this escalation
+    severity:     string,     ← CRITICAL | HIGH | MEDIUM | LOW
+    effort_score: int         ← 1 (trivial) → 5 (complex)
+  }]->(:Role)
+  → identity has dangerous IAM permission enabling privilege escalation
+
+(:Role)-[:HAS_ACCESS]->(:Resource)
+  → role has been granted access to this AWS resource
+
+(:Scenario)-[:CONTAINS]->(:User|Role|Resource)
+  → node belongs to this named scenario (used for scenario isolation)
 ```
 
 ### Example Graph in Neo4j
 
 ```
-(DevUser:User)
-    │
-    └──[:CAN_ASSUME]──►(SupportRole:Role)
-                            │
-                            └──[:CAN_ASSUME]──►(AdminRole:Role)
-                                                    │
-                                                    └──[:CAN_ACCESS]──►(S3Bucket:Resource)
+(ScenarioA:Scenario)
+    ├──[:CONTAINS]──►(DevUser:User {scenario:"ScenarioA"})
+    ├──[:CONTAINS]──►(DevRole:Role {scenario:"ScenarioA",
+    │                               allowed_permissions:["iam:CreatePolicyVersion"]})
+    └──[:CONTAINS]──►(AdminRole:Role {scenario:"ScenarioA"})
 
-(DevUser)──[:BELONGS_TO]──►(ScenarioA:Scenario)
-(SupportRole)──[:BELONGS_TO]──►(ScenarioA:Scenario)
-(AdminRole)──[:BELONGS_TO]──►(ScenarioA:Scenario)
+(DevUser)──[:CAN_ASSUME]──►(DevRole)
+(DevRole)──[:CAN_ESCALATE {method_id:1, severity:"CRITICAL"}]──►(AdminRole)
+(AdminRole)──[:HAS_ACCESS]──►(prod-bucket:Resource)
 ```
 
 ---
@@ -579,17 +631,21 @@ Attack Surface Delta       What new paths appeared after a configuration change
 
 ## 10. Current vs Final State Summary
 
-| Component | Current State | Final State |
+Last updated: 2026-04-12
+
+| Component | Current State | Remaining |
 |---|---|---|
-| Backend API | 10 endpoints working | 16 endpoints (+ 6 analysis) |
-| Graph Storage | nodes + edges stored | + policy nodes + resource nodes |
-| Attack Paths | hardcoded test chain | dynamic Cypher shortest-path query |
-| Blast Radius | not built | score + API response |
-| Min Cut | not built | graph algorithm + API |
-| Simulation | not built | hypothetical edge test |
-| Scenario Compare | not built | diff API |
-| Frontend | default boilerplate | Cytoscape.js graph UI |
-| ML Service | not built | FastAPI microservice |
+| Backend API | 16 endpoints live | — |
+| Graph Storage | User, Role, Resource, Scenario nodes + all 3 edge types + allowed_permissions | — |
+| Attack Paths | allShortestPaths, permission-verified, effort scored | — |
+| Blast Radius | score 0–100, breadth+proximity+resource breakdown | — |
+| Min Cut | two-phase greedy cut, AWS CLI fix per cut | — |
+| Simulation | hypothetical edge what-if, temp edge cleanup | — |
+| Delta | scenario diff, regression detection | — |
+| Policy Parser | 12-method escalation detection, risk level | — |
+| Escalation Registry | 12 methods with metadata + AWS fix commands | — |
+| Frontend | 6 pages, Cytoscape compare mode, global scenario context | — |
+| ML Service | not built | FastAPI risk scoring microservice |
 | CI/CD | not built | 5-stage GitHub Actions pipeline |
-| Docker | not built | 3 images on Docker Hub |
+| Docker | not built | 3 Docker images + docker-compose |
 | Deployment | local only | Render + Vercel |

@@ -71,3 +71,18 @@ class MinCutResponse(BaseModel):
     minimum_cut: List[Dict]
     cut_size: int
     explanation: str
+
+
+# ── Policy Parser ─────────────────────────────────────────────────────────────
+
+class PolicyParseRequest(BaseModel):
+    policy_document: Dict
+    permission_boundary: Optional[Dict] = None   # optional IAM permission boundary policy
+    scp: Optional[Dict] = None                   # optional Organization SCP policy
+
+
+class PolicyParseResponse(BaseModel):
+    statement_count: int
+    statements: List[Dict]
+    dangerous_patterns: List[Dict]
+    risk_level: str

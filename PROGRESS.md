@@ -4,19 +4,21 @@
 
 ## Current Overall Progress
 
+Last updated: 2026-04-12
+
 ┌──────────────────────────┬──────────────────────────┬────────┐
 │         Area             │        Progress          │   %    │
 ├──────────────────────────┼──────────────────────────┼────────┤
-│ Backend Core             │ ████████████░░░░░░░░     │  60%   │
-│ Security Analysis        │ ░░░░░░░░░░░░░░░░░░░░     │   0%   │
-│ Frontend                 │ █░░░░░░░░░░░░░░░░░░░     │   5%   │
+│ Backend Core             │ ████████████████████     │ 100%   │
+│ Security Analysis        │ ████████████████████     │ 100%   │
+│ Frontend                 │ ████████████████████     │ 100%   │
 │ ML Service               │ ░░░░░░░░░░░░░░░░░░░░     │   0%   │
 │ CI/CD                    │ ░░░░░░░░░░░░░░░░░░░░     │   0%   │
 │ DevOps / Docker          │ ░░░░░░░░░░░░░░░░░░░░     │   0%   │
 │ Documentation            │ ████████████████████     │ 100%   │
 │ Testing                  │ ████████░░░░░░░░░░░░     │  40%   │
 ├──────────────────────────┼──────────────────────────┼────────┤
-│ TOTAL                    │ ████░░░░░░░░░░░░░░░░     │  25%   │
+│ TOTAL                    │ ████████████░░░░░░░░     │  60%   │
 └──────────────────────────┴──────────────────────────┴────────┘
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━
@@ -24,26 +26,77 @@
 ## What Is Already Done
 
 ┌────┬─────────────────────────────────────────────────────────────────────────┐
+│    │ BACKEND CORE                                                            │
+├────┼─────────────────────────────────────────────────────────────────────────┤
 │ ✅ │ FastAPI server setup and running on port 8000                           │
 │ ✅ │ Neo4j connection — singleton driver at bolt://localhost:7687            │
 │ ✅ │ GraphBuilder — create_user_node, create_role_node, create_scenario_node │
 │ ✅ │ GraphBuilder — create_relationship, link_to_scenario (MERGE, no dups)   │
+│ ✅ │ GraphBuilder — create_escalation_edge with full method metadata         │
+│ ✅ │ GraphBuilder — allowed_permissions stored on User/Role nodes            │
 │ ✅ │ CloudCollector — fetch users + roles from LocalStack via boto3          │
-│ ✅ │ CloudCollector — 2s timeout so it fails fast if LocalStack is down      │
+│ ✅ │ CloudCollector — parse role policies → CAN_ESCALATE + HAS_ACCESS edges  │
+│ ✅ │ CloudCollector — store effective permissions on role nodes               │
 │ ✅ │ ScenarioBuilder — build named scenarios with nodes + relationships      │
-│ ✅ │ ScenarioBuilder — LocalStack writes are non-blocking (try/except)       │
+│ ✅ │ ScenarioBuilder — permissions field on nodes passed to graph            │
 │ ✅ │ API — POST /scenario/build, GET /scenarios, GET /scenario/{name}        │
 │ ✅ │ API — DELETE /scenario/{name}, DELETE /graph/clear                      │
-│ ✅ │ API — GET /cloud/users, GET /cloud/roles, GET /build-relationships      │
-│ ✅ │ API — GET /test-neo4j, GET / (health check)                             │
-│ ✅ │ Python virtual environment (.venv) + all dependencies installed         │
-│ ✅ │ Frontend node_modules installed                                         │
+│ ✅ │ API — GET /cloud/users, GET /cloud/roles, POST /cloud/collect           │
+│ ✅ │ API — GET /graph (scenario-scoped, returns nodes + edges + method_name) │
+├────┼─────────────────────────────────────────────────────────────────────────┤
+│    │ SECURITY ANALYSIS                                                       │
+├────┼─────────────────────────────────────────────────────────────────────────┤
+│ ✅ │ attack_paths.py — all paths from user to AdminRole via Cypher           │
+│ ✅ │ attack_paths.py — CAN_ESCALATE edges verified against allowed_perms     │
+│ ✅ │ attack_paths.py — effort_score per hop, sorted easiest-first            │
+│ ✅ │ attack_paths.py — scenario-scoped queries                               │
+│ ✅ │ blast_radius.py — reachable nodes, score 0–100, hops to AdminRole       │
+│ ✅ │ blast_radius.py — score breakdown (breadth + proximity + resource)      │
+│ ✅ │ blast_radius.py — scenario-scoped queries                               │
+│ ✅ │ min_cut.py — greedy set cover: minimum edges to break all attack paths  │
+│ ✅ │ min_cut.py — Phase 1: surgical CAN_ESCALATE cuts (revoke permissions)   │
+│ ✅ │ min_cut.py — Phase 2: fallback CAN_ASSUME cuts (trust policy changes)   │
+│ ✅ │ min_cut.py — AWS CLI fix commands per cut (from escalation_registry)    │
+│ ✅ │ min_cut.py — scenario-scoped queries                                    │
+│ ✅ │ simulation.py — hypothetical edge impact analysis                       │
+│ ✅ │ delta.py — before/after scenario comparison                             │
+│ ✅ │ escalation_registry.py — 12 IAM escalation methods with metadata        │
+│ ✅ │ policy_parser.py — parse IAM policy JSON, detect dangerous patterns     │
+├────┼─────────────────────────────────────────────────────────────────────────┤
+│    │ FRONTEND                                                                │
+├────┼─────────────────────────────────────────────────────────────────────────┤
+│ ✅ │ React app with react-router-dom v7, raw cytoscape.js (no wrapper)       │
+│ ✅ │ ScenarioContext — global active scenario shared across all pages        │
+│ ✅ │ Sidebar — scenario picker propagates to all analysis pages              │
+│ ✅ │ Dashboard — custom scenario builder: name + JSON textarea               │
+│ ✅ │ Dashboard — scenario table with node/rel counts, active badge, delete   │
+│ ✅ │ Graph View — Cytoscape graph with destroy+recreate on each load         │
+│ ✅ │ Graph View — auto-reload when active scenario changes                   │
+│ ✅ │ Graph View — edge colors: blue=CAN_ASSUME, red=CAN_ESCALATE, green=HAS_ACCESS │
+│ ✅ │ Graph View — CAN_ESCALATE edges labelled with method name               │
+│ ✅ │ Graph View — side-by-side compare mode (Before vs After Min-Cut)        │
+│ ✅ │ Graph View — fit/reset zoom, node selection info                        │
+│ ✅ │ Attack Paths — user buttons from scenario context, per-hop step detail  │
+│ ✅ │ Blast Radius — score circle, breakdown bars, reachable roles/resources  │
+│ ✅ │ Min Cut — Phase 1 escalation cuts + Phase 2 assume cuts display         │
+│ ✅ │ Min Cut — Before Cut / After Cut / Compare Side by Side buttons         │
+│ ✅ │ Policy Parser — paste IAM JSON, detect dangerous escalation patterns    │
+├────┼─────────────────────────────────────────────────────────────────────────┤
+│    │ INFRASTRUCTURE & TESTING                                                │
+├────┼─────────────────────────────────────────────────────────────────────────┤
 │ ✅ │ Neo4j running via Docker (port 7474, 7687)                              │
 │ ✅ │ LocalStack running via Docker community v3 (port 4566)                  │
-│ ✅ │ smoke_test.py — 10-step manual end-to-end test                          │
 │ ✅ │ tests/test_api_smoke.py — automated pytest suite                        │
-│ ✅ │ Cross-platform scripts — setup, reset, check, start (.py + .bat)        │
 │ ✅ │ Documentation — README, NOVELTY, ARCHITECTURE, SYSTEM_DESIGN, TESTING   │
+└────┴─────────────────────────────────────────────────────────────────────────┘
+
+## What Is Remaining
+
+┌────┬─────────────────────────────────────────────────────────────────────────┐
+│ ⬜ │ ML Service — risk scoring microservice on port 8001                     │
+│ ⬜ │ Docker + docker-compose — containerize all services                     │
+│ ⬜ │ CI/CD — GitHub Actions workflows for test + build                       │
+│ ⬜ │ Expanded test coverage — unit tests for analysis modules                │
 └────┴─────────────────────────────────────────────────────────────────────────┘
 
 ━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━━

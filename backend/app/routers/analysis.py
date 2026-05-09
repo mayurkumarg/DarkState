@@ -1,3 +1,4 @@
+from typing import Optional
 from fastapi import APIRouter
 from app.analysis.attack_paths import get_attack_paths
 from app.analysis.blast_radius import get_blast_radius
@@ -10,13 +11,13 @@ router = APIRouter()
 
 
 @router.get("/attack-path/{username}")
-def attack_path(username: str):
-    return get_attack_paths(username)
+def attack_path(username: str, scenario_name: Optional[str] = None):
+    return get_attack_paths(username, scenario_name)
 
 
 @router.get("/blast-radius/{username}")
-def blast_radius(username: str):
-    return get_blast_radius(username)
+def blast_radius(username: str, scenario_name: Optional[str] = None):
+    return get_blast_radius(username, scenario_name)
 
 
 @router.post("/simulate")
@@ -31,5 +32,5 @@ def delta(data: DeltaRequest):
 
 
 @router.get("/minimum-cut")
-def minimum_cut(target: str = "AdminRole"):
-    return get_minimum_cut(target)
+def minimum_cut(target: str = "AdminRole", scenario_name: Optional[str] = None):
+    return get_minimum_cut(target, scenario_name)

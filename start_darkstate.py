@@ -21,7 +21,8 @@ def new_terminal(cmd, title="DarkState"):
         subprocess.Popen(["cmd", "/k", f"title {title} && {cmd}"], creationflags=subprocess.CREATE_NEW_CONSOLE)
     else:
         # macOS
-        apple_script = f'tell application "Terminal" to do script "{cmd}"'
+        escaped_cmd = cmd.replace('"', '\\"')
+        apple_script = f'tell application "Terminal" to do script "{escaped_cmd}"'
         subprocess.Popen(["osascript", "-e", apple_script])
 
 print("==========================================")

@@ -10,7 +10,7 @@ dist/
 build/
 
 # Environment
-.env
+
 
 # macOS
 .DS_Store

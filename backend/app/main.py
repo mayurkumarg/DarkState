@@ -1,10 +1,15 @@
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routers import scenarios, cloud, graph, analysis
+from app.routers import scenarios, cloud, graph, analysis, parsers
 from app.database.neo4j_connection import neo4j_db
 
-app = FastAPI(title="DarkState Security Engine")
+app = FastAPI(
+    title="DarkState Security Engine",
+    swagger_ui_parameters={"syntaxHighlight": False},
+    docs_url="/docs",
+    redoc_url="/redoc",
+)
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,6 +38,7 @@ app.include_router(cloud.router)
 app.include_router(scenarios.router)
 app.include_router(graph.router)
 app.include_router(analysis.router)
+app.include_router(parsers.router)
 
 
 @app.get("/scenarios")

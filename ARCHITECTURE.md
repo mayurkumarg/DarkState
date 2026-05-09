@@ -4,108 +4,137 @@
 
 ## Current Folder Structure
 
+Last updated: 2026-04-12
+
 ```
 Mini_proj/
 │
-├── README.md                           ← Project overview and quick start guide
-├── NOVELTY.md                          ← Academic novelty claims vs existing tools
+├── README.md
+├── NOVELTY.md
 ├── ARCHITECTURE.md                     ← This file
-├── TESTING.md                          ← How to run smoke tests and pytest
-├── .gitignore                          ← Excludes venv, node_modules, .env from git
-│
-├── trust-policy.json                   ← AWS IAM trust policy used when creating roles in LocalStack
-│                                          Allows any principal to AssumeRole (simulation only)
-├── smoke.json                          ← Sample JSON payload for manual API testing via curl
-├── smoke_test.py                       ← Manual 10-step end-to-end test script
-│                                          Steps: clear → build ScenarioA → build ScenarioB
-│                                                → list → get → delete → verify empty
-│
-├── setup_darkstate_lab.bat             ← Windows: creates DevUser, SupportRole, AdminRole in LocalStack
-├── setup_darkstate_lab.py              ← Cross-platform (Mac/Windows/Linux): same as above
-├── reset_darkstate_lab.bat             ← Windows: deletes those IAM entities from LocalStack
-├── reset_darkstate_lab.py              ← Cross-platform: same as above
-├── check_darkstate_env.bat             ← Windows: checks Docker, Neo4j, backend, frontend ports
-├── check_darkstate_env.py              ← Cross-platform: same as above
-├── start_darkstate.bat                 ← Windows: starts LocalStack + backend + frontend in new terminals
-├── start_darkstate.py                  ← Cross-platform: same as above
+├── SYSTEM_DESIGN.md
+├── PROGRESS.md
+├── TESTING.md
+├── ALGORITHMS.md
+├── ESCALATION_METHODS.md
+├── API_RESULTS.md
+├── .gitignore
 │
 ├── tests/
-│   └── test_api_smoke.py               ← Automated pytest suite
-│                                          Tests full lifecycle: build → list → get → delete → clear
-│                                          Verifies scenario isolation with overlapping node names
+│   ├── test_api_smoke.py               ← Automated pytest suite (lifecycle + isolation)
+│   ├── test_attack_paths.py
+│   ├── test_blast_radius.py
+│   ├── test_min_cut.py
+│   ├── test_delta.py
+│   ├── test_simulation.py
+│   ├── test_integration.py
+│   └── test_policy_parser.py
 │
 ├── backend/
-│   ├── requirements.txt                ← Python dependencies
-│   │                                      fastapi, uvicorn, pydantic, boto3, neo4j, starlette
-│   ├── .venv/                          ← Active Python virtual environment (use this)
-│   ├── venv/                           ← Old duplicate virtual environment (can be deleted)
+│   ├── requirements.txt
+│   ├── .venv/                          ← Active Python virtual environment
 │   │
 │   └── app/
-│       ├── main.py                     ← FastAPI application entry point
-│       │                                  Defines all API routes
-│       │                                  Wires together services, graph, and database layers
-│       │                                  Endpoints:
-│       │                                    GET    /                    health check
-│       │                                    GET    /test-neo4j          test Neo4j connection
-│       │                                    GET    /cloud/users         fetch IAM users from LocalStack
-│       │                                    GET    /cloud/roles         fetch IAM roles from LocalStack
-│       │                                    GET    /build-relationships create test CAN_ASSUME chain
-│       │                                    POST   /scenario/build      build a named attack scenario
-│       │                                    GET    /scenarios           list all scenarios
-│       │                                    GET    /scenario/{name}     get nodes of a scenario
-│       │                                    DELETE /scenario/{name}     delete a scenario
-│       │                                    DELETE /graph/clear         wipe entire Neo4j graph
+│       ├── main.py                     ← FastAPI app entry point, CORS, router registration
+│       ├── config.py                   ← Env-based settings via pydantic BaseSettings
 │       │
 │       ├── database/
-│       │   └── neo4j_connection.py     ← Neo4j driver singleton
-│       │                                  Connects to bolt://localhost:7687
-│       │                                  Auth: neo4j / darkstate123
-│       │                                  Single global instance reused across all queries
+│       │   └── neo4j_connection.py     ← Neo4j singleton driver, run_query() helper
 │       │
 │       ├── graph/
-│       │   └── graph_builder.py        ← All Cypher write queries to Neo4j
-│       │                                  create_user_node(name, scenario)
-│       │                                  create_role_node(name, scenario)
-│       │                                  create_scenario_node(name)
-│       │                                  create_relationship(source, target, scenario)
-│       │                                  link_to_scenario(scenario, node)
-│       │                                  Uses MERGE — no duplicate nodes ever created
+│       │   └── graph_builder.py        ← All Cypher write queries
+│       │                                  create_user_node(name, scenario, allowed_permissions)
+│       │                                  create_role_node(name, scenario, allowed_permissions)
+│       │                                  create_scenario_node, link_to_scenario
+│       │                                  create_relationship (CAN_ASSUME)
+│       │                                  create_escalation_edge (CAN_ESCALATE + method metadata)
+│       │                                  create_access_relationship (HAS_ACCESS)
+│       │                                  create_resource_node
+│       │                                  delete_scenario_and_contents
 │       │
-│       └── services/
-│           ├── cloud_collector.py      ← Connects to LocalStack IAM via boto3
-│           │                              Fetches users and roles from simulated AWS
-│           │                              Stores each as a graph node in Neo4j
-│           │                              2s connect timeout — fails fast if LocalStack is down
-│           │
-│           └── scenario_builder.py     ← Builds named attack scenarios
-│                                          Creates IAM entities in LocalStack (non-blocking)
-│                                          Mirrors all entities as nodes + edges in Neo4j
-│                                          2s timeout — LocalStack failure never blocks graph
+│       ├── models/
+│       │   └── schemas.py              ← Pydantic request/response models for all endpoints
+│       │
+│       ├── routers/
+│       │   ├── scenarios.py            ← POST /scenario/build
+│       │   │                              GET  /scenarios
+│       │   │                              GET  /scenario/{name}
+│       │   │                              DELETE /scenario/{name}
+│       │   ├── cloud.py                ← GET /cloud/users, GET /cloud/roles
+│       │   │                              POST /cloud/collect
+│       │   ├── graph.py                ← GET /graph (scenario-scoped nodes + edges)
+│       │   │                              DELETE /graph/clear
+│       │   ├── analysis.py             ← GET /attack-path/{username}
+│       │   │                              GET /blast-radius/{username}
+│       │   │                              GET /minimum-cut
+│       │   │                              POST /simulate
+│       │   │                              POST /delta
+│       │   └── parsers.py              ← POST /parse-policy
+│       │
+│       ├── services/
+│       │   ├── cloud_collector.py      ← boto3 → LocalStack IAM
+│       │   │                              list_users, list_roles → Neo4j nodes
+│       │   │                              collect_trust_policies → CAN_ASSUME edges
+│       │   │                              collect_role_policies  → CAN_ESCALATE + HAS_ACCESS edges
+│       │   │                              stores allowed_permissions on role nodes
+│       │   └── scenario_builder.py     ← Build named scenarios from JSON definition
+│       │                                  supports permissions field on nodes
+│       │                                  all edge types: CAN_ASSUME, CAN_ESCALATE, HAS_ACCESS
+│       │
+│       ├── parsers/
+│       │   ├── policy_parser.py        ← Parse IAM policy JSON
+│       │   │                              detect escalation methods, wildcards, resources
+│       │   └── escalation_registry.py  ← 12 IAM escalation methods lookup table
+│       │                                  method_id → name, permissions, severity,
+│       │                                              effort_score, aws_fix command
+│       │
+│       └── analysis/
+│           ├── attack_paths.py         ← All paths user→AdminRole via allShortestPaths
+│           │                              filters CAN_ESCALATE by allowed_permissions
+│           │                              returns effort_score, severity, steps per path
+│           ├── blast_radius.py         ← Reachable nodes score 0–100
+│           │                              breadth + proximity + resource breakdown
+│           ├── min_cut.py              ← Two-phase greedy set cover
+│           │                              Phase 1: CAN_ESCALATE cuts (revoke permissions)
+│           │                              Phase 2: CAN_ASSUME cuts (trust policy changes)
+│           │                              AWS CLI fix command per cut
+│           ├── delta.py                ← Attack surface diff between two scenarios
+│           └── simulation.py          ← Hypothetical edge what-if analysis
 │
 └── frontend/
-    ├── package.json                    ← React app config, scripts, npm dependencies
-    ├── package-lock.json               ← Locked dependency versions
-    ├── .gitignore                      ← Excludes node_modules from git
-    ├── README.md                       ← Default Create React App readme
-    ├── node_modules/                   ← Installed packages (not committed to git)
+    ├── package.json
+    ├── node_modules/
     │
     ├── public/
-    │   ├── index.html                  ← HTML shell React injects components into
-    │   ├── manifest.json               ← PWA metadata (app name, icons, theme)
-    │   ├── robots.txt                  ← Search engine crawling rules
-    │   ├── favicon.ico                 ← Browser tab icon
-    │   ├── logo192.png                 ← App icon 192x192
-    │   └── logo512.png                 ← App icon 512x512
+    │   └── index.html
     │
     └── src/
-        ├── index.js                    ← React DOM entry point, mounts App into index.html
-        ├── index.css                   ← Global CSS styles
-        ├── App.js                      ← Root React component (currently default boilerplate)
-        ├── App.css                     ← App-level styles
-        ├── App.test.js                 ← Default component test
-        ├── setupTests.js               ← Jest configuration
-        ├── reportWebVitals.js          ← Web performance measurement utility
-        └── logo.svg                    ← Default React logo
+        ├── index.js
+        ├── index.css                   ← Dark GitHub-style theme
+        ├── App.js                      ← BrowserRouter + ScenarioProvider + sidebar layout
+        ├── ScenarioContext.js          ← Global active scenario state (React Context)
+        │                                  shared across all pages via useScenario()
+        ├── api.js                      ← All axios API calls
+        │                                  getScenarios, buildScenario, deleteScenario
+        │                                  getScenarioDetail, getGraphData
+        │                                  getAttackPaths, getBlastRadius, getMinCut
+        │                                  parsePolicy, collectCloud
+        │
+        └── pages/
+            ├── Dashboard.js            ← Custom scenario builder (name + JSON textarea)
+            │                              scenarios table with active/delete
+            ├── GraphView.js            ← Cytoscape.js graph (raw, no wrapper)
+            │                              destroy+recreate on each load
+            │                              auto-reload on scenario change
+            │                              edge colors: blue=CAN_ASSUME, red=CAN_ESCALATE,
+            │                                           green=HAS_ACCESS
+            │                              CAN_ESCALATE edges labelled with method name
+            │                              side-by-side compare mode (Before vs After Min-Cut)
+            ├── AttackPaths.js          ← User buttons from scenario, per-hop step detail
+            ├── BlastRadius.js          ← Score circle, breakdown bars, reachable nodes
+            ├── MinCut.js               ← Phase 1 + Phase 2 cuts, AWS CLI fix commands
+            │                              Before / After / Compare Side by Side buttons
+            └── PolicyParser.js         ← Paste IAM JSON, detect escalation patterns
 ```
 
 ---
@@ -113,43 +142,61 @@ Mini_proj/
 ## Current System Architecture
 
 ```
-┌──────────────────────────────────────────────────────────┐
-│                     FRONTEND                             │
-│              frontend/src/App.js                         │
-│           React  —  localhost:3000                       │
-│         (currently default boilerplate)                  │
-└──────────────────────┬───────────────────────────────────┘
-                       │ HTTP API calls
-┌──────────────────────▼───────────────────────────────────┐
-│                     BACKEND                              │
-│               backend/app/main.py                        │
-│            FastAPI  —  localhost:8000                    │
-│                                                          │
-│   /scenario/build ──► ScenarioBuilder                    │
-│   /cloud/users    ──► CloudCollector                     │
-│   /scenarios      ──► Neo4j direct query                 │
-│   /graph/clear    ──► Neo4j direct query                 │
-│                                                          │
-│   ScenarioBuilder          CloudCollector                │
-│   (scenario_builder.py)    (cloud_collector.py)          │
-│         │                        │                       │
-│         └──────────┬─────────────┘                       │
-│                    │                                     │
-│             GraphBuilder                                 │
-│           (graph_builder.py)                             │
-│                    │                                     │
-│         Neo4jConnection (singleton)                      │
-│         (neo4j_connection.py)                            │
-└──────────┬─────────────────────────────┬─────────────────┘
-           │ bolt:7687                   │ HTTP:4566
-┌──────────▼──────────┐     ┌────────────▼────────────────┐
-│       NEO4J          │     │         LOCALSTACK           │
-│   localhost:7474     │     │       localhost:4566         │
-│   localhost:7687     │     │     Docker — community v3    │
-│                     │     │                              │
-│  (:User)-[:CAN_     │     │   Simulated AWS IAM          │
-│   ASSUME]->(:Role)  │     │   Users, Roles, Policies     │
-└─────────────────────┘     └──────────────────────────────┘
+┌──────────────────────────────────────────────────────────────────┐
+│                          FRONTEND                                │
+│                   React — localhost:3000                         │
+│                                                                  │
+│  ScenarioContext (global active scenario)                        │
+│       │                                                          │
+│  ┌────┴──────────────────────────────────────────────────┐       │
+│  │ Sidebar — scenario picker                             │       │
+│  └────┬──────────────────────────────────────────────────┘       │
+│       │ shared via useScenario()                                  │
+│  ┌────▼──────┐ ┌───────────┐ ┌──────────┐ ┌──────────────────┐  │
+│  │ Dashboard │ │ GraphView │ │ AttackPaths│ │ BlastRadius      │  │
+│  │ (build    │ │ Cytoscape │ │  + MinCut  │ │ + PolicyParser   │  │
+│  │ scenarios)│ │ compare   │ │            │ │                  │  │
+│  └───────────┘ └───────────┘ └────────────┘ └──────────────────┘  │
+└─────────────────────────┬────────────────────────────────────────┘
+                          │ HTTP (axios)
+┌─────────────────────────▼────────────────────────────────────────┐
+│                       BACKEND — FastAPI :8000                    │
+│                                                                  │
+│  routers/scenarios  routers/cloud  routers/graph  routers/analysis│
+│         │                │               │               │       │
+│         └────────────────┴───────────────┴───────────────┘       │
+│                                    │                             │
+│              ┌─────────────────────┼─────────────────────┐       │
+│              │                     │                     │       │
+│    ScenarioBuilder      CloudCollector            Analysis       │
+│    (JSON → graph)       (IAM → graph)             Modules        │
+│                              │                     │            │
+│                    parsers/  │             attack_paths.py      │
+│                    policy_   │             blast_radius.py      │
+│                    parser.py │             min_cut.py           │
+│                    escalation│             delta.py             │
+│                    _registry │             simulation.py        │
+│                              │                                  │
+│                         GraphBuilder                            │
+│                       (graph_builder.py)                        │
+│                              │                                  │
+│                    Neo4jConnection (singleton)                   │
+└──────────────────────┬───────────────────────┬──────────────────┘
+                       │ bolt:7687              │ HTTP:4566
+          ┌────────────▼──────────┐   ┌─────────▼─────────────┐
+          │        NEO4J           │   │      LOCALSTACK        │
+          │    localhost:7474      │   │    localhost:4566      │
+          │    localhost:7687      │   │  Docker community v3   │
+          │                       │   │                        │
+          │  (:User)              │   │  Simulated AWS IAM     │
+          │  (:Role)              │   │  Users, Roles,         │
+          │  (:Resource)          │   │  Policies, Trust Docs  │
+          │  (:Scenario)          │   │                        │
+          │  [:CAN_ASSUME]        │   │                        │
+          │  [:CAN_ESCALATE]      │   │                        │
+          │  [:HAS_ACCESS]        │   │                        │
+          │  [:CONTAINS]          │   │                        │
+          └───────────────────────┘   └────────────────────────┘
 ```
 
 ---
@@ -330,21 +377,32 @@ Trigger: push or pull_request → main
 
 | File / Folder | Layer | What It Does |
 |---|---|---|
-| `backend/app/main.py` | API | All HTTP routes and request handling |
-| `backend/app/database/` | Data | Neo4j connection singleton |
-| `backend/app/graph/` | Data | All Cypher write queries |
-| `backend/app/services/` | Business Logic | Cloud collection + scenario building |
-| `backend/app/parsers/` | Business Logic | IAM policy document parsing (planned) |
-| `backend/app/analysis/` | Core Security | Attack paths, blast radius, min-cut (planned) |
-| `backend/app/models/` | API | Pydantic schemas for requests/responses (planned) |
-| `ml-service/` | ML | Risk scoring microservice (planned) |
-| `frontend/src/components/` | UI | Reusable React components (planned) |
-| `frontend/src/pages/` | UI | Full page views (planned) |
-| `frontend/src/api/` | UI | Backend API call functions (planned) |
-| `tests/` | Testing | Automated pytest integration tests |
-| `.github/workflows/` | CI/CD | GitHub Actions pipeline definitions (planned) |
-| Root `.py` scripts | DevOps | Cross-platform setup, reset, health check |
-| Root `.bat` scripts | DevOps | Windows equivalents of `.py` scripts |
+| `backend/app/main.py` | API | FastAPI app, CORS, router registration |
+| `backend/app/config.py` | Config | Env-based settings via pydantic |
+| `backend/app/database/` | Data | Neo4j singleton driver |
+| `backend/app/graph/graph_builder.py` | Data | All Cypher write queries, all edge types |
+| `backend/app/routers/` | API | Route handlers split by domain |
+| `backend/app/services/cloud_collector.py` | Service | IAM → Neo4j collection pipeline |
+| `backend/app/services/scenario_builder.py` | Service | JSON → Neo4j scenario builder |
+| `backend/app/parsers/policy_parser.py` | Parser | IAM policy JSON → escalation detection |
+| `backend/app/parsers/escalation_registry.py` | Parser | 12-method IAM escalation lookup table |
+| `backend/app/analysis/attack_paths.py` | Analysis | All paths user→AdminRole, permission-verified |
+| `backend/app/analysis/blast_radius.py` | Analysis | Reachability score 0–100 |
+| `backend/app/analysis/min_cut.py` | Analysis | Two-phase greedy min-cut + AWS fix commands |
+| `backend/app/analysis/delta.py` | Analysis | Before/after scenario diff |
+| `backend/app/analysis/simulation.py` | Analysis | Hypothetical edge what-if |
+| `backend/app/models/schemas.py` | API | Pydantic request/response models |
+| `frontend/src/ScenarioContext.js` | UI State | Global active scenario shared across pages |
+| `frontend/src/api.js` | UI | All axios API calls |
+| `frontend/src/pages/Dashboard.js` | UI | Custom scenario builder (JSON textarea) |
+| `frontend/src/pages/GraphView.js` | UI | Cytoscape.js graph, compare mode |
+| `frontend/src/pages/AttackPaths.js` | UI | Attack path explorer |
+| `frontend/src/pages/BlastRadius.js` | UI | Blast radius score + breakdown |
+| `frontend/src/pages/MinCut.js` | UI | Min-cut results + visualize buttons |
+| `frontend/src/pages/PolicyParser.js` | UI | IAM policy paste + analysis |
+| `tests/` | Testing | Automated pytest test suite |
+| `ml-service/` | ML | Risk scoring microservice (not yet built) |
+| `.github/workflows/` | CI/CD | GitHub Actions pipeline (not yet built) |
 
 ---
 
