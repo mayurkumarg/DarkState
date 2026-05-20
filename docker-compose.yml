@@ -1,12 +1,10 @@
 version: "3.9"
 
-# Neo4j runs on AuraDB Free (cloud) — no local container needed.
-# Set NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD in your .env file.
-#
+# Neo4j runs as a local container outside Compose (darkstate-neo4j already running).
 # MongoDB runs on Atlas Free Tier (cloud) — no local container needed.
 # Set MONGO_URI in your .env file.
 #
-# Only LocalStack (simulated AWS) runs locally.
+# To start from scratch with no existing Neo4j container, uncomment the neo4j service below.
 
 services:
 
@@ -36,7 +34,14 @@ services:
     env_file:
       - .env
     environment:
+      # Connect to Neo4j running on the host machine
+      - NEO4J_URI=bolt://host.docker.internal:7687
+      - NEO4J_USER=neo4j
+      - NEO4J_PASSWORD=darkstate123
       - LOCALSTACK_URL=http://localstack:4566
+      - USE_REAL_AWS=false
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
     depends_on:
       localstack:
         condition: service_healthy
@@ -44,7 +49,8 @@ services:
       test: ["CMD", "curl", "-f", "http://localhost:8000/"]
       interval: 10s
       timeout: 5s
-      retries: 5
+      retries: 10
+      start_period: 30s
 
   frontend:
     build:
@@ -56,7 +62,31 @@ services:
     ports:
       - "3000:80"
     depends_on:
-      - backend
+      backend:
+        condition: service_healthy
 
 volumes:
   localstack_data:
+
+# ── Optional: run Neo4j locally if you don't have an existing container ────────
+# Uncomment this block and remove the extra_hosts + NEO4J_URI override above,
+# changing NEO4J_URI to bolt://neo4j:7687 in the backend environment.
+#
+#  neo4j:
+#    image: neo4j:5-community
+#    container_name: darkstate-neo4j
+#    ports:
+#      - "7474:7474"
+#      - "7687:7687"
+#    environment:
+#      - NEO4J_AUTH=neo4j/darkstate123
+#    volumes:
+#      - neo4j_data:/data
+#    healthcheck:
+#      test: ["CMD", "wget", "-qO-", "http://localhost:7474"]
+#      interval: 15s
+#      timeout: 10s
+#      retries: 10
+#
+# volumes:
+#   neo4j_data:
