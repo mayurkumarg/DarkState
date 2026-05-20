@@ -101,18 +101,23 @@ When a user interacts with the DarkState SaaS platform, the system executes the 
 
 ## Quick Start (Docker Compose — recommended)
 
-> **Only requirement: Docker Desktop** — no cloud accounts, no manual installs.
+> **Requirements: Docker Desktop** + MongoDB Atlas URI (get from project owner).
 
 ```bash
 git clone https://github.com/The-DarkState-Mini-Project/DarkState_Main.git
 cd DarkState_Main
 
-cp .env.example .env          # defaults work as-is for local dev
+# 1. Copy environment template
+cp .env.example .env
 
+# 2. Open .env and set your MONGO_URI to the Atlas URI shared by the project owner
+#    MONGO_URI=mongodb+srv://<user>:<password>@<cluster>.mongodb.net/...
+
+# 3. Start everything
 docker compose up --build
 ```
 
-That's it. Docker Compose starts all five services automatically:
+Docker Compose starts all services automatically:
 
 | Service | URL |
 |---|---|
@@ -122,7 +127,7 @@ That's it. Docker Compose starts all five services automatically:
 | Neo4j Browser | http://localhost:7474 |
 | LocalStack (simulated AWS) | http://localhost:4566 |
 
-First run pulls ~1 GB of images (Neo4j, MongoDB, LocalStack). Subsequent starts are fast.
+First run pulls ~600 MB of images (Neo4j, LocalStack). Subsequent starts are fast.
 
 ---
 

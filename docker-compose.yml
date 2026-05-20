@@ -1,8 +1,8 @@
 version: "3.9"
 
-# All services run locally — no external cloud accounts required.
 # Quick start:
-#   cp .env.example .env     # no edits needed for local dev
+#   cp .env.example .env
+#   Set MONGO_URI in .env to the Atlas URI (get from project owner)
 #   docker compose up --build
 
 services:
@@ -23,20 +23,6 @@ services:
       timeout: 10s
       retries: 12
       start_period: 30s
-
-  mongodb:
-    image: mongo:7.0
-    container_name: darkstate-mongo
-    ports:
-      - "27017:27017"
-    volumes:
-      - mongo_data:/data/db
-    healthcheck:
-      test: ["CMD", "mongosh", "--eval", "db.adminCommand('ping')"]
-      interval: 10s
-      timeout: 5s
-      retries: 10
-      start_period: 20s
 
   localstack:
     image: localstack/localstack:3
@@ -64,18 +50,15 @@ services:
     env_file:
       - .env
     environment:
-      # These override .env so container-to-container networking works
+      # Override Neo4j to use the Docker service name
       - NEO4J_URI=bolt://neo4j:7687
       - NEO4J_USER=neo4j
       - NEO4J_PASSWORD=darkstate123
-      - MONGO_URI=mongodb://mongodb:27017
-      - MONGO_DB=darkstate
+      # MONGO_URI is read from .env (Atlas) — not overridden
       - LOCALSTACK_URL=http://localstack:4566
       - USE_REAL_AWS=false
     depends_on:
       neo4j:
-        condition: service_healthy
-      mongodb:
         condition: service_healthy
       localstack:
         condition: service_healthy
@@ -101,5 +84,4 @@ services:
 
 volumes:
   neo4j_data:
-  mongo_data:
   localstack_data:
