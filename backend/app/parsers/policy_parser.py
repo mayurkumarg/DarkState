@@ -1,299 +1,46 @@
-# ── Single-permission escalation methods ──────────────────────────────────────
-# Each entry: action (lowercase) → {method_id, name, severity, description}
-#
-# Source: Rhino Security Labs — AWS IAM Privilege Escalation Methods
-# https://rhinosecuritylabs.com/aws/aws-privilege-escalation-methods-mitigation/
+"""
+Policy parser — escalation tables are loaded from registry.json at import time.
 
-_SINGLE_PERMISSION_ESCALATIONS = {
-    "iam:createpolicyversion": {
-        "method_id": 1,
-        "name": "Create new policy version",
-        "severity": "CRITICAL",
-        "description": (
-            "Can create a new IAM policy version with custom permissions "
-            "and set it as default — grants full administrator access."
-        ),
-    },
-    "iam:setdefaultpolicyversion": {
-        "method_id": 2,
-        "name": "Set default policy version to existing version",
-        "severity": "HIGH",
-        "description": (
-            "Can switch the active policy version to any inactive version, "
-            "potentially restoring overly permissive historical permissions."
-        ),
-    },
-    "iam:createaccesskey": {
-        "method_id": 4,
-        "name": "Create new user access key",
-        "severity": "HIGH",
-        "description": (
-            "Can create access keys for other IAM users, gaining their "
-            "full set of permissions."
-        ),
-    },
-    "iam:createloginprofile": {
-        "method_id": 5,
-        "name": "Create new login profile",
-        "severity": "HIGH",
-        "description": (
-            "Can set a console password for any user that has no login profile, "
-            "gaining their permissions via AWS console login."
-        ),
-    },
-    "iam:updateloginprofile": {
-        "method_id": 6,
-        "name": "Update existing login profile",
-        "severity": "HIGH",
-        "description": (
-            "Can change the console password for any user that already has a "
-            "login profile, taking over their account."
-        ),
-    },
-    "iam:attachuserpolicy": {
-        "method_id": 7,
-        "name": "Attach policy to user",
-        "severity": "CRITICAL",
-        "description": (
-            "Can attach any managed policy (including AdministratorAccess) "
-            "directly to a user — full privilege escalation."
-        ),
-    },
-    "iam:attachgrouppolicy": {
-        "method_id": 8,
-        "name": "Attach policy to group",
-        "severity": "CRITICAL",
-        "description": (
-            "Can attach any managed policy to a group the attacker belongs to, "
-            "gaining full administrator access."
-        ),
-    },
-    "iam:attachrolepolicy": {
-        "method_id": 9,
-        "name": "Attach policy to role",
-        "severity": "CRITICAL",
-        "description": (
-            "Can attach any managed policy (including AdministratorAccess) "
-            "to a role the attacker can assume."
-        ),
-    },
-    "iam:putuserpolicy": {
-        "method_id": 10,
-        "name": "Create/update inline policy for user",
-        "severity": "CRITICAL",
-        "description": (
-            "Can write an arbitrary inline policy for any user, granting "
-            "any permissions including full administrator access."
-        ),
-    },
-    "iam:putgrouppolicy": {
-        "method_id": 11,
-        "name": "Create/update inline policy for group",
-        "severity": "CRITICAL",
-        "description": (
-            "Can write an arbitrary inline policy for any group, granting "
-            "any permissions including full administrator access."
-        ),
-    },
-    "iam:putrolepolicy": {
-        "method_id": 12,
-        "name": "Create/update inline policy for role",
-        "severity": "CRITICAL",
-        "description": (
-            "Can write an arbitrary inline policy for any role, granting "
-            "any permissions including full administrator access."
-        ),
-    },
-    "iam:addusertogroup": {
-        "method_id": 13,
-        "name": "Add user to group",
-        "severity": "HIGH",
-        "description": (
-            "Can add any user (including themselves) to any IAM group, "
-            "inheriting that group's permissions."
-        ),
-    },
-    "lambda:updatefunctioncode": {
-        "method_id": 18,
-        "name": "Update existing Lambda function code",
-        "severity": "HIGH",
-        "description": (
-            "Can replace the code of a Lambda function that has an IAM role "
-            "attached, hijacking that role's permissions."
-        ),
-    },
-    "glue:updatedevendpoint": {
-        "method_id": 20,
-        "name": "Update existing Glue Dev Endpoint",
-        "severity": "HIGH",
-        "description": (
-            "Can update the SSH key of a Glue dev endpoint to gain shell "
-            "access and steal the attached role's credentials."
-        ),
-    },
-    "lambda:updatefunctionconfiguration": {
-        "method_id": 26,
-        "name": "Add malicious Lambda layer",
-        "severity": "HIGH",
-        "description": (
-            "Can attach a Lambda layer that overrides a library used by the "
-            "function, executing attacker code under the function's IAM role."
-        ),
-    },
-    "sagemaker:createpresignednotebookinstanceurl": {
-        "method_id": 28,
-        "name": "Gain access to existing SageMaker Jupyter notebook",
-        "severity": "HIGH",
-        "description": (
-            "Can generate a presigned URL to access any existing SageMaker "
-            "notebook and steal the attached role's credentials via Jupyter UI."
-        ),
-    },
-    "codestar:createprojectfromtemplate": {
-        "method_id": 23,
-        "name": "Create CodeStar project from template",
-        "severity": "HIGH",
-        "description": (
-            "Can use an undocumented CodeStar API to create a project from a "
-            "built-in template, escalating via the CloudFormation role created."
-        ),
-    },
+To add a new escalation method: edit registry.json, not this file.
+The parser logic (_is_denied, _expand_not_action, etc.) never changes when
+the threat intelligence data changes — that is the point of the separation.
+"""
+
+import json
+from pathlib import Path
+
+_REGISTRY_PATH = Path(__file__).parent / "registry.json"
+
+with _REGISTRY_PATH.open() as _f:
+    _RAW = json.load(_f)
+
+# Build single-permission lookup: action_lower → method dict
+_SINGLE_PERMISSION_ESCALATIONS: dict[str, dict] = {
+    m["permissions"][0]: {
+        "method_id":   m["method_id"],
+        "name":        m["name"],
+        "severity":    m["severity"],
+        "description": m["description"],
+    }
+    for m in _RAW["escalation_methods"]
+    if m["type"] == "single"
 }
 
-
-# ── Multi-permission escalation methods ───────────────────────────────────────
-# Each entry: {method_id, name, required (set of lowercase actions), severity, description}
-# Detection: if ALL required permissions appear in effective Allow actions → escalation confirmed.
-
-_MULTI_PERMISSION_ESCALATIONS = [
+# Build multi-permission list: each entry has a frozenset of required actions
+_MULTI_PERMISSION_ESCALATIONS: list[dict] = [
     {
-        "method_id": 3,
-        "name": "Create EC2 instance with existing instance profile",
-        "required": {"iam:passrole", "ec2:runinstances"},
-        "severity": "CRITICAL",
-        "description": (
-            "Can launch an EC2 instance with a high-privilege instance profile "
-            "and retrieve its credentials from the metadata service."
-        ),
-    },
-    {
-        "method_id": 14,
-        "name": "Update AssumeRolePolicyDocument of a role",
-        "required": {"iam:updateassumerolepolicy", "sts:assumerole"},
-        "severity": "CRITICAL",
-        "description": (
-            "Can rewrite the trust policy of any role to allow assumption, "
-            "then assume it — granting all of that role's permissions."
-        ),
-    },
-    {
-        "method_id": 15,
-        "name": "Pass role to new Lambda function and invoke it",
-        "required": {"iam:passrole", "lambda:createfunction", "lambda:invokefunction"},
-        "severity": "CRITICAL",
-        "description": (
-            "Can create a Lambda function with a high-privilege role attached "
-            "and invoke it directly to run arbitrary AWS API calls."
-        ),
-    },
-    {
-        "method_id": 16,
-        "name": "Pass role to Lambda function, invoke it cross-account",
-        "required": {"iam:passrole", "lambda:createfunction", "lambda:addpermission"},
-        "severity": "CRITICAL",
-        "description": (
-            "Can create a Lambda function with a high-privilege role, grant "
-            "cross-account invocation, then trigger it from an attacker account."
-        ),
-    },
-    {
-        "method_id": 17,
-        "name": "Pass role to Lambda function, trigger via DynamoDB",
-        "required": {"iam:passrole", "lambda:createfunction", "lambda:createeventsourcemapping"},
-        "severity": "HIGH",
-        "description": (
-            "Can create a Lambda function with an event source mapping to a "
-            "DynamoDB table — function executes under the passed role when "
-            "a record is written."
-        ),
-    },
-    {
-        "method_id": 19,
-        "name": "Pass role to new Glue Development Endpoint",
-        "required": {"iam:passrole", "glue:createdevendpoint"},
-        "severity": "CRITICAL",
-        "description": (
-            "Can create a Glue dev endpoint with a high-privilege role and "
-            "SSH into it to access credentials via the AWS CLI."
-        ),
-    },
-    {
-        "method_id": 21,
-        "name": "Pass role to CloudFormation stack",
-        "required": {"iam:passrole", "cloudformation:createstack"},
-        "severity": "CRITICAL",
-        "description": (
-            "Can create a CloudFormation stack that deploys resources using "
-            "the permissions of the passed role — including admin-level actions."
-        ),
-    },
-    {
-        "method_id": 22,
-        "name": "Pass role to Data Pipeline",
-        "required": {"iam:passrole", "datapipeline:createpipeline", "datapipeline:putpipelinedefinition"},
-        "severity": "HIGH",
-        "description": (
-            "Can create a Data Pipeline that runs arbitrary AWS CLI commands "
-            "on an interval using the permissions of the passed role."
-        ),
-    },
-    {
-        "method_id": 24,
-        "name": "Pass role to new CodeStar project",
-        "required": {"codestar:createproject", "iam:passrole"},
-        "severity": "CRITICAL",
-        "description": (
-            "Can create a CodeStar project and pass a role to it — the default "
-            "CodeStar service role can escalate to full administrator."
-        ),
-    },
-    {
-        "method_id": 25,
-        "name": "Create CodeStar project and associate as team member",
-        "required": {"codestar:createproject", "codestar:associateteammember"},
-        "severity": "HIGH",
-        "description": (
-            "Can create a CodeStar project then add themselves as Owner, "
-            "attaching an IAM policy that grants CodeStar and read-only access."
-        ),
-    },
-    {
-        "method_id": 27,
-        "name": "Pass role to new SageMaker Jupyter notebook",
-        "required": {
-            "iam:passrole",
-            "sagemaker:createnotebookinstance",
-            "sagemaker:createpresignednotebookinstanceurl",
-        },
-        "severity": "HIGH",
-        "description": (
-            "Can create a SageMaker notebook with a high-privilege role and "
-            "access it via presigned URL to steal credentials through Jupyter."
-        ),
-    },
+        "method_id":   m["method_id"],
+        "name":        m["name"],
+        "required":    set(m["permissions"]),
+        "severity":    m["severity"],
+        "description": m["description"],
+    }
+    for m in _RAW["escalation_methods"]
+    if m["type"] == "multi"
 ]
 
-
-# ── Conditions that are hard for an attacker to bypass ───────────────────────
-# Presence of any of these in a Condition block downgrades the escalation severity.
-_HARD_BYPASS_CONDITIONS = {
-    "aws:multifactorauthpresent",   # MFA required
-    "aws:sourceip",                  # IP allow-list
-    "aws:sourcevpc",                 # VPC restriction
-    "aws:sourcevpce",               # VPC endpoint restriction
-    "aws:principalorgid",           # Org membership required
-    "aws:principalorgpaths",        # Org path restriction
-}
+# Conditions that are hard for an attacker to bypass — presence downgrades severity
+_HARD_BYPASS_CONDITIONS: set[str] = set(_RAW["hard_bypass_conditions"])
 
 
 # ── Public API ─────────────────────────────────────────────────────────────────
@@ -390,6 +137,11 @@ def parse_policy(
                 "principal":  principal,
                 "conditions": conditions or None,
             })
+
+    # ── Wildcard expansion ────────────────────────────────────────────────────
+    # "Action": "*" or "Action": "iam:*" means ALL permissions are granted.
+    # Expand these to every known dangerous action so escalation detection works.
+    _expand_wildcards_into(all_actions, action_resources)
 
     # ── Collect findings ──────────────────────────────────────────────────────
     escalation_methods = []
@@ -645,6 +397,33 @@ def _apply_condition_downgrade(severity: str, conditions_list: list) -> tuple:
                     break   # one hard condition is enough to trigger downgrade
 
     return severity, notes
+
+
+def _expand_wildcards_into(all_actions: set, action_resources: dict):
+    """
+    If the policy grants Action:"*" or a service wildcard like "iam:*",
+    expand all_actions to include every known escalation permission.
+    This ensures AdministratorAccess and similar policies are correctly
+    detected as granting all escalation methods.
+    """
+    # Build the full set of dangerous actions from the registry
+    all_dangerous: set[str] = set(_SINGLE_PERMISSION_ESCALATIONS.keys())
+    for m in _MULTI_PERMISSION_ESCALATIONS:
+        all_dangerous.update(m["required"])
+
+    has_blanket = "*" in all_actions
+    service_wildcards = {a.split(":")[0] for a in all_actions if a.endswith(":*")}
+
+    for dangerous in all_dangerous:
+        if dangerous in all_actions:
+            continue  # already present
+
+        service = dangerous.split(":")[0]
+        if has_blanket or service in service_wildcards:
+            all_actions.add(dangerous)
+            # Bind to wildcard resource if not already resource-bound
+            if dangerous not in action_resources:
+                action_resources[dangerous] = {"*"}
 
 
 def _check_wildcards_and_assume(action: str, resources: list, out: list):

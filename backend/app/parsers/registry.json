@@ -1,0 +1,295 @@
+{
+  "version": "2025-01-01",
+  "source": "Rhino Security Labs — AWS IAM Privilege Escalation Methods",
+  "can_assume_effort": 1,
+  "hard_bypass_conditions": [
+    "aws:multifactorauthpresent",
+    "aws:sourceip",
+    "aws:sourcevpc",
+    "aws:sourcevpce",
+    "aws:principalorgid",
+    "aws:principalorgpaths"
+  ],
+  "escalation_methods": [
+    {
+      "method_id": 1,
+      "name": "Create new policy version",
+      "type": "single",
+      "permissions": ["iam:createpolicyversion"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can create a new IAM policy version with custom permissions and set it as default — grants full administrator access.",
+      "aws_fix": "aws iam delete-policy-version --policy-arn <policy-arn> --version-id <old-version-id>  # revoke iam:CreatePolicyVersion from the role's policy"
+    },
+    {
+      "method_id": 2,
+      "name": "Set default policy version to existing version",
+      "type": "single",
+      "permissions": ["iam:setdefaultpolicyversion"],
+      "severity": "HIGH",
+      "effort_score": 2,
+      "description": "Can switch the active policy version to any inactive version, potentially restoring overly permissive historical permissions.",
+      "aws_fix": "aws iam list-policy-versions --policy-arn <policy-arn>  # then delete old versions; revoke iam:SetDefaultPolicyVersion"
+    },
+    {
+      "method_id": 3,
+      "name": "Create EC2 instance with existing instance profile",
+      "type": "multi",
+      "permissions": ["iam:passrole", "ec2:runinstances"],
+      "severity": "CRITICAL",
+      "effort_score": 5,
+      "description": "Can launch an EC2 instance with a high-privilege instance profile and retrieve its credentials from the metadata service.",
+      "aws_fix": "aws iam detach-role-policy --role-name <role> --policy-arn <policy>  # remove iam:PassRole or ec2:RunInstances"
+    },
+    {
+      "method_id": 4,
+      "name": "Create new user access key",
+      "type": "single",
+      "permissions": ["iam:createaccesskey"],
+      "severity": "HIGH",
+      "effort_score": 2,
+      "description": "Can create access keys for other IAM users, gaining their full set of permissions.",
+      "aws_fix": "aws iam delete-access-key --access-key-id <key-id> --user-name <user>  # revoke iam:CreateAccessKey from the role's policy"
+    },
+    {
+      "method_id": 5,
+      "name": "Create new login profile",
+      "type": "single",
+      "permissions": ["iam:createloginprofile"],
+      "severity": "HIGH",
+      "effort_score": 2,
+      "description": "Can set a console password for any user that has no login profile, gaining their permissions via AWS console login.",
+      "aws_fix": "aws iam delete-login-profile --user-name <user>  # revoke iam:CreateLoginProfile from the role's policy"
+    },
+    {
+      "method_id": 6,
+      "name": "Update existing login profile",
+      "type": "single",
+      "permissions": ["iam:updateloginprofile"],
+      "severity": "HIGH",
+      "effort_score": 2,
+      "description": "Can change the console password for any user that already has a login profile, taking over their account.",
+      "aws_fix": "aws iam delete-login-profile --user-name <user>  # revoke iam:UpdateLoginProfile from the role's policy"
+    },
+    {
+      "method_id": 7,
+      "name": "Attach policy to user",
+      "type": "single",
+      "permissions": ["iam:attachuserpolicy"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can attach any managed policy (including AdministratorAccess) directly to a user — full privilege escalation.",
+      "aws_fix": "aws iam detach-user-policy --user-name <user> --policy-arn <policy>  # revoke iam:AttachUserPolicy"
+    },
+    {
+      "method_id": 8,
+      "name": "Attach policy to group",
+      "type": "single",
+      "permissions": ["iam:attachgrouppolicy"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can attach any managed policy to a group the attacker belongs to, gaining full administrator access.",
+      "aws_fix": "aws iam detach-group-policy --group-name <group> --policy-arn <policy>  # revoke iam:AttachGroupPolicy"
+    },
+    {
+      "method_id": 9,
+      "name": "Attach policy to role",
+      "type": "single",
+      "permissions": ["iam:attachrolepolicy"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can attach any managed policy (including AdministratorAccess) to a role the attacker can assume.",
+      "aws_fix": "aws iam detach-role-policy --role-name <role> --policy-arn <policy>  # revoke iam:AttachRolePolicy"
+    },
+    {
+      "method_id": 10,
+      "name": "Create/update inline policy for user",
+      "type": "single",
+      "permissions": ["iam:putuserpolicy"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can write an arbitrary inline policy for any user, granting any permissions including full administrator access.",
+      "aws_fix": "aws iam delete-user-policy --user-name <user> --policy-name <inline-policy>  # revoke iam:PutUserPolicy"
+    },
+    {
+      "method_id": 11,
+      "name": "Create/update inline policy for group",
+      "type": "single",
+      "permissions": ["iam:putgrouppolicy"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can write an arbitrary inline policy for any group, granting any permissions including full administrator access.",
+      "aws_fix": "aws iam delete-group-policy --group-name <group> --policy-name <inline-policy>  # revoke iam:PutGroupPolicy"
+    },
+    {
+      "method_id": 12,
+      "name": "Create/update inline policy for role",
+      "type": "single",
+      "permissions": ["iam:putrolepolicy"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can write an arbitrary inline policy for any role, granting any permissions including full administrator access.",
+      "aws_fix": "aws iam delete-role-policy --role-name <role> --policy-name <inline-policy>  # revoke iam:PutRolePolicy"
+    },
+    {
+      "method_id": 13,
+      "name": "Add user to group",
+      "type": "single",
+      "permissions": ["iam:addusertogroup"],
+      "severity": "HIGH",
+      "effort_score": 1,
+      "description": "Can add any user (including themselves) to any IAM group, inheriting that group's permissions.",
+      "aws_fix": "aws iam remove-user-from-group --user-name <user> --group-name <group>  # revoke iam:AddUserToGroup"
+    },
+    {
+      "method_id": 14,
+      "name": "Update AssumeRolePolicyDocument of a role",
+      "type": "multi",
+      "permissions": ["iam:updateassumerolepolicy", "sts:assumerole"],
+      "severity": "CRITICAL",
+      "effort_score": 2,
+      "description": "Can rewrite the trust policy of any role to allow assumption, then assume it — granting all of that role's permissions.",
+      "aws_fix": "aws iam update-assume-role-policy --role-name <role> --policy-document <safe-doc>  # revoke iam:UpdateAssumeRolePolicy"
+    },
+    {
+      "method_id": 15,
+      "name": "Pass role to new Lambda function and invoke it",
+      "type": "multi",
+      "permissions": ["iam:passrole", "lambda:createfunction", "lambda:invokefunction"],
+      "severity": "CRITICAL",
+      "effort_score": 4,
+      "description": "Can create a Lambda function with a high-privilege role attached and invoke it directly to run arbitrary AWS API calls.",
+      "aws_fix": "aws iam detach-role-policy --role-name <role> --policy-arn <policy>  # remove iam:PassRole or lambda:CreateFunction"
+    },
+    {
+      "method_id": 16,
+      "name": "Pass role to Lambda function, invoke it cross-account",
+      "type": "multi",
+      "permissions": ["iam:passrole", "lambda:createfunction", "lambda:addpermission"],
+      "severity": "CRITICAL",
+      "effort_score": 4,
+      "description": "Can create a Lambda function with a high-privilege role, grant cross-account invocation, then trigger it from an attacker account.",
+      "aws_fix": "aws lambda remove-permission --function-name <fn> --statement-id <stmt>  # revoke iam:PassRole or lambda:AddPermission"
+    },
+    {
+      "method_id": 17,
+      "name": "Pass role to Lambda function, trigger via DynamoDB",
+      "type": "multi",
+      "permissions": ["iam:passrole", "lambda:createfunction", "lambda:createeventsourcemapping"],
+      "severity": "HIGH",
+      "effort_score": 4,
+      "description": "Can create a Lambda function with an event source mapping to a DynamoDB table — function executes under the passed role when a record is written.",
+      "aws_fix": "aws lambda delete-event-source-mapping --uuid <uuid>  # revoke iam:PassRole or lambda:CreateEventSourceMapping"
+    },
+    {
+      "method_id": 18,
+      "name": "Update existing Lambda function code",
+      "type": "single",
+      "permissions": ["lambda:updatefunctioncode"],
+      "severity": "HIGH",
+      "effort_score": 2,
+      "description": "Can replace the code of a Lambda function that has an IAM role attached, hijacking that role's permissions.",
+      "aws_fix": "aws lambda update-function-code --function-name <fn> --zip-file <safe-zip>  # revoke lambda:UpdateFunctionCode"
+    },
+    {
+      "method_id": 19,
+      "name": "Pass role to new Glue Development Endpoint",
+      "type": "multi",
+      "permissions": ["iam:passrole", "glue:createdevendpoint"],
+      "severity": "CRITICAL",
+      "effort_score": 4,
+      "description": "Can create a Glue dev endpoint with a high-privilege role and SSH into it to access credentials via the AWS CLI.",
+      "aws_fix": "aws glue delete-dev-endpoint --endpoint-name <endpoint>  # revoke iam:PassRole or glue:CreateDevEndpoint"
+    },
+    {
+      "method_id": 20,
+      "name": "Update existing Glue Dev Endpoint",
+      "type": "single",
+      "permissions": ["glue:updatedevendpoint"],
+      "severity": "HIGH",
+      "effort_score": 3,
+      "description": "Can update the SSH key of a Glue dev endpoint to gain shell access and steal the attached role's credentials.",
+      "aws_fix": "aws glue delete-dev-endpoint --endpoint-name <endpoint>  # revoke glue:UpdateDevEndpoint"
+    },
+    {
+      "method_id": 21,
+      "name": "Pass role to CloudFormation stack",
+      "type": "multi",
+      "permissions": ["iam:passrole", "cloudformation:createstack"],
+      "severity": "CRITICAL",
+      "effort_score": 5,
+      "description": "Can create a CloudFormation stack that deploys resources using the permissions of the passed role — including admin-level actions.",
+      "aws_fix": "aws cloudformation delete-stack --stack-name <stack>  # revoke iam:PassRole or cloudformation:CreateStack"
+    },
+    {
+      "method_id": 22,
+      "name": "Pass role to Data Pipeline",
+      "type": "multi",
+      "permissions": ["iam:passrole", "datapipeline:createpipeline", "datapipeline:putpipelinedefinition"],
+      "severity": "HIGH",
+      "effort_score": 4,
+      "description": "Can create a Data Pipeline that runs arbitrary AWS CLI commands on an interval using the permissions of the passed role.",
+      "aws_fix": "aws datapipeline delete-pipeline --pipeline-id <id>  # revoke iam:PassRole or datapipeline:CreatePipeline"
+    },
+    {
+      "method_id": 23,
+      "name": "Create CodeStar project from template",
+      "type": "single",
+      "permissions": ["codestar:createprojectfromtemplate"],
+      "severity": "HIGH",
+      "effort_score": 3,
+      "description": "Can use an undocumented CodeStar API to create a project from a built-in template, escalating via the CloudFormation role created.",
+      "aws_fix": "aws codestar delete-project --id <project-id>  # revoke codestar:CreateProjectFromTemplate"
+    },
+    {
+      "method_id": 24,
+      "name": "Pass role to new CodeStar project",
+      "type": "multi",
+      "permissions": ["codestar:createproject", "iam:passrole"],
+      "severity": "CRITICAL",
+      "effort_score": 3,
+      "description": "Can create a CodeStar project and pass a role to it — the default CodeStar service role can escalate to full administrator.",
+      "aws_fix": "aws codestar delete-project --id <project-id>  # revoke codestar:CreateProject or iam:PassRole"
+    },
+    {
+      "method_id": 25,
+      "name": "Create CodeStar project and associate as team member",
+      "type": "multi",
+      "permissions": ["codestar:createproject", "codestar:associateteammember"],
+      "severity": "HIGH",
+      "effort_score": 3,
+      "description": "Can create a CodeStar project then add themselves as Owner, attaching an IAM policy that grants CodeStar and read-only access.",
+      "aws_fix": "aws codestar disassociate-team-member --project-id <id> --user-arn <arn>  # revoke codestar:AssociateTeamMember"
+    },
+    {
+      "method_id": 26,
+      "name": "Add malicious Lambda layer",
+      "type": "single",
+      "permissions": ["lambda:updatefunctionconfiguration"],
+      "severity": "HIGH",
+      "effort_score": 3,
+      "description": "Can attach a Lambda layer that overrides a library used by the function, executing attacker code under the function's IAM role.",
+      "aws_fix": "aws lambda update-function-configuration --function-name <fn> --layers []  # revoke lambda:UpdateFunctionConfiguration"
+    },
+    {
+      "method_id": 27,
+      "name": "Pass role to new SageMaker Jupyter notebook",
+      "type": "multi",
+      "permissions": ["iam:passrole", "sagemaker:createnotebookinstance", "sagemaker:createpresignednotebookinstanceurl"],
+      "severity": "HIGH",
+      "effort_score": 4,
+      "description": "Can create a SageMaker notebook with a high-privilege role and access it via presigned URL to steal credentials through Jupyter.",
+      "aws_fix": "aws sagemaker delete-notebook-instance --notebook-instance-name <name>  # revoke iam:PassRole or sagemaker:CreateNotebookInstance"
+    },
+    {
+      "method_id": 28,
+      "name": "Gain access to existing SageMaker Jupyter notebook",
+      "type": "single",
+      "permissions": ["sagemaker:createpresignednotebookinstanceurl"],
+      "severity": "HIGH",
+      "effort_score": 2,
+      "description": "Can generate a presigned URL to access any existing SageMaker notebook and steal the attached role's credentials via Jupyter UI.",
+      "aws_fix": "aws sagemaker stop-notebook-instance --notebook-instance-name <name>  # revoke sagemaker:CreatePresignedNotebookInstanceUrl"
+    }
+  ]
+}

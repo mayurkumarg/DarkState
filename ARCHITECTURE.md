@@ -4,107 +4,95 @@
 
 ## Current Folder Structure
 
-Last updated: 2026-04-12
+Last updated: 2026-05-19
 
 ```
 Mini_proj/
 │
 ├── README.md
-├── NOVELTY.md
 ├── ARCHITECTURE.md                     ← This file
-├── SYSTEM_DESIGN.md
-├── PROGRESS.md
-├── TESTING.md
-├── ALGORITHMS.md
-├── ESCALATION_METHODS.md
-├── API_RESULTS.md
 ├── .gitignore
+├── .env.example                        ← Template for all environment variables (safe to commit)
+├── Makefile                            ← Shortcuts: make test, make lint, make up, make down
+├── docker-compose.yml                  ← Spin up Neo4j + LocalStack + backend with one command
 │
-├── tests/
-│   ├── test_api_smoke.py               ← Automated pytest suite (lifecycle + isolation)
-│   ├── test_attack_paths.py
-│   ├── test_blast_radius.py
-│   ├── test_min_cut.py
-│   ├── test_delta.py
-│   ├── test_simulation.py
-│   ├── test_integration.py
-│   └── test_policy_parser.py
+├── build_complex_scenario.py           ← Builds a highly complex AWS environment for testing
+├── run_analysis_chain.py               ← End-to-end analysis chain (attack paths, blast radius, min cut)
+├── setup_darkstate_lab.py              ← Cross-platform: create DevUser, SupportRole, AdminRole
+├── reset_darkstate_lab.py              ← Cross-platform: delete those IAM entities
+├── check_darkstate_env.py              ← Cross-platform: health check all services
+├── start_darkstate.py                  ← Cross-platform: start all services in new terminals
+├── smoke.json                          ← Sample payload for manual curl testing
+├── smoke_test.py                       ← Manual 10-step end-to-end test script
+├── trust-policy.json                   ← AWS IAM trust policy for LocalStack role creation
+│
+├── scripts/
+│   ├── update_registry.py              ← Script to update the escalation registry JSON
+│   └── synthetic_benchmark.py          ← Synthetic load benchmark for graph performance
+│
+├── .github/
+│   └── workflows/
+│       ├── ci.yml                      ← Master pipeline: test → quality → security → build → deploy
+│       ├── backend-tests.yml           ← Runs pytest -q on every push
+│       ├── frontend-build.yml          ← Runs npm install && npm run build
+│       └── trivy-scan.yml              ← Scans filesystem + Docker images for CVEs
 │
 ├── backend/
+│   ├── Dockerfile                      ← Production container (darkstate-server)
 │   ├── requirements.txt
 │   ├── .venv/                          ← Active Python virtual environment
+│   │
+│   ├── tests/
+│   │   ├── __init__.py
+│   │   └── test_api_smoke.py           ← Automated pytest suite (lifecycle + isolation)
 │   │
 │   └── app/
 │       ├── main.py                     ← FastAPI app entry point, CORS, router registration
 │       ├── config.py                   ← Env-based settings via pydantic BaseSettings
 │       │
 │       ├── database/
-│       │   └── neo4j_connection.py     ← Neo4j singleton driver, run_query() helper
+│       │   ├── neo4j_connection.py     ← Neo4j singleton driver, run_query() helper
+│       │   └── mongo_connection.py     ← MongoDB Atlas connection helper
 │       │
 │       ├── graph/
-│       │   └── graph_builder.py        ← All Cypher write queries
-│       │                                  create_user_node(name, scenario, allowed_permissions)
-│       │                                  create_role_node(name, scenario, allowed_permissions)
-│       │                                  create_scenario_node, link_to_scenario
-│       │                                  create_relationship (CAN_ASSUME)
-│       │                                  create_escalation_edge (CAN_ESCALATE + method metadata)
-│       │                                  create_access_relationship (HAS_ACCESS)
-│       │                                  create_resource_node
-│       │                                  delete_scenario_and_contents
+│       │   └── graph_builder.py        ← All Cypher write queries (tenant_id tagging)
 │       │
 │       ├── models/
 │       │   └── schemas.py              ← Pydantic request/response models for all endpoints
 │       │
 │       ├── routers/
-│       │   ├── scenarios.py            ← POST /scenario/build
-│       │   │                              GET  /scenarios
-│       │   │                              GET  /scenario/{name}
-│       │   │                              DELETE /scenario/{name}
-│       │   ├── cloud.py                ← GET /cloud/users, GET /cloud/roles
-│       │   │                              POST /cloud/collect
-│       │   ├── graph.py                ← GET /graph (scenario-scoped nodes + edges)
-│       │   │                              DELETE /graph/clear
-│       │   ├── analysis.py             ← GET /attack-path/{username}
-│       │   │                              GET /blast-radius/{username}
-│       │   │                              GET /minimum-cut
-│       │   │                              POST /simulate
-│       │   │                              POST /delta
-│       │   └── parsers.py              ← POST /parse-policy
+│       │   ├── scenarios.py            ← POST /scenario/build, GET /scenarios, etc.
+│       │   ├── cloud.py                ← GET /cloud/users, GET /cloud/roles, POST /cloud/collect
+│       │   ├── graph.py                ← GET /graph, DELETE /graph/clear
+│       │   ├── analysis.py             ← GET /attack-path/{username}, GET /blast-radius/{username}, etc.
+│       │   ├── parsers.py              ← POST /parse-policy
+│       │   └── auth.py                 ← POST /auth/signup, /auth/login, /auth/aws-credentials
 │       │
 │       ├── services/
-│       │   ├── cloud_collector.py      ← boto3 → LocalStack IAM
-│       │   │                              list_users, list_roles → Neo4j nodes
-│       │   │                              collect_trust_policies → CAN_ASSUME edges
-│       │   │                              collect_role_policies  → CAN_ESCALATE + HAS_ACCESS edges
-│       │   │                              stores allowed_permissions on role nodes
+│       │   ├── cloud_collector.py      ← boto3 → LocalStack/AWS IAM → Neo4j nodes/edges
+│       │   │                              Per-tenant credentials + STS role assumption
 │       │   └── scenario_builder.py     ← Build named scenarios from JSON definition
-│       │                                  supports permissions field on nodes
-│       │                                  all edge types: CAN_ASSUME, CAN_ESCALATE, HAS_ACCESS
 │       │
 │       ├── parsers/
 │       │   ├── policy_parser.py        ← Parse IAM policy JSON
-│       │   │                              detect escalation methods, wildcards, resources
-│       │   └── escalation_registry.py  ← 12 IAM escalation methods lookup table
-│       │                                  method_id → name, permissions, severity,
-│       │                                              effort_score, aws_fix command
+│       │   ├── escalation_registry.py  ← Code wrapper for the registry data
+│       │   └── registry.json           ← JSON-based 12 IAM escalation methods lookup table
 │       │
 │       └── analysis/
 │           ├── attack_paths.py         ← All paths user→AdminRole via allShortestPaths
-│           │                              filters CAN_ESCALATE by allowed_permissions
-│           │                              returns effort_score, severity, steps per path
 │           ├── blast_radius.py         ← Reachable nodes score 0–100
-│           │                              breadth + proximity + resource breakdown
 │           ├── min_cut.py              ← Two-phase greedy set cover
-│           │                              Phase 1: CAN_ESCALATE cuts (revoke permissions)
-│           │                              Phase 2: CAN_ASSUME cuts (trust policy changes)
-│           │                              AWS CLI fix command per cut
 │           ├── delta.py                ← Attack surface diff between two scenarios
-│           └── simulation.py          ← Hypothetical edge what-if analysis
+│           ├── simulation.py           ← Hypothetical edge what-if analysis
+│           ├── trust_loops.py          ← Detect circular trust relationships
+│           ├── shadow_admin.py         ← Detect shadow admin privilege patterns
+│           └── pareto_cut.py           ← Pareto-optimal minimum cut analysis
 │
 └── frontend/
+    ├── Dockerfile                      ← Production container (darkstate-client)
     ├── package.json
-    ├── node_modules/
-    │
+    ├── package-lock.json
+    ├── build/                          ← Compiled React production build
     ├── public/
     │   └── index.html
     │
@@ -112,29 +100,22 @@ Mini_proj/
         ├── index.js
         ├── index.css                   ← Dark GitHub-style theme
         ├── App.js                      ← BrowserRouter + ScenarioProvider + sidebar layout
+        ├── App.css
+        ├── AuthContext.js              ← Global auth state (JWT token, user info)
         ├── ScenarioContext.js          ← Global active scenario state (React Context)
-        │                                  shared across all pages via useScenario()
         ├── api.js                      ← All axios API calls
-        │                                  getScenarios, buildScenario, deleteScenario
-        │                                  getScenarioDetail, getGraphData
-        │                                  getAttackPaths, getBlastRadius, getMinCut
-        │                                  parsePolicy, collectCloud
         │
         └── pages/
             ├── Dashboard.js            ← Custom scenario builder (name + JSON textarea)
-            │                              scenarios table with active/delete
             ├── GraphView.js            ← Cytoscape.js graph (raw, no wrapper)
-            │                              destroy+recreate on each load
-            │                              auto-reload on scenario change
-            │                              edge colors: blue=CAN_ASSUME, red=CAN_ESCALATE,
-            │                                           green=HAS_ACCESS
-            │                              CAN_ESCALATE edges labelled with method name
-            │                              side-by-side compare mode (Before vs After Min-Cut)
             ├── AttackPaths.js          ← User buttons from scenario, per-hop step detail
             ├── BlastRadius.js          ← Score circle, breakdown bars, reachable nodes
             ├── MinCut.js               ← Phase 1 + Phase 2 cuts, AWS CLI fix commands
-            │                              Before / After / Compare Side by Side buttons
-            └── PolicyParser.js         ← Paste IAM JSON, detect escalation patterns
+            ├── PolicyParser.js         ← Paste IAM JSON, detect escalation patterns
+            ├── Login.js                ← Login form with JWT auth
+            ├── Signup.js               ← Signup form
+            ├── AWSSetup.js             ← AWS credentials configuration page
+            └── AdvancedAnalysis.js     ← Trust loops, shadow admin, pareto cut UI
 ```
 
 ---
@@ -230,53 +211,66 @@ DevUser ──[CAN_ASSUME]──► SupportRole ──[CAN_ASSUME]──► Admi
 
 ---
 
-## Planned Structure (Not Built Yet)
+## Recently Completed
+
+The following items were previously listed as "not built yet" and are now implemented:
 
 ```
 Mini_proj/
 │
-├── docker-compose.yml                  ← Spin up Neo4j + LocalStack + backend with one command
+├── docker-compose.yml                  ✓ Spins up Neo4j + LocalStack + backend
+├── .env.example                        ✓ Template for all environment variables
+├── Makefile                            ✓ make test / lint / up / down / backend / frontend
 │
 ├── .github/
 │   └── workflows/
-│       ├── ci.yml                      ← Main pipeline: test → scan → build → deploy
-│       ├── backend-tests.yml           ← Run pytest on every push to main
-│       ├── frontend-build.yml          ← Verify React builds without errors
-│       ├── sonarcloud.yml              ← Static analysis + security hotspots + quality gate
-│       └── trivy-scan.yml             ← Scan Docker images for CRITICAL/HIGH CVEs
+│       ├── ci.yml                      ✓ Master pipeline: test → quality → security → build → deploy
+│       ├── backend-tests.yml           ✓ Runs pytest on every push
+│       ├── frontend-build.yml          ✓ Verifies React builds without errors
+│       └── trivy-scan.yml              ✓ Scans Docker images for CRITICAL/HIGH CVEs
 │
 ├── backend/
-│   ├── Dockerfile                      ← Container for backend (image: darkstate-server)
+│   ├── Dockerfile                      ✓ Production container (darkstate-server)
+│   ├── tests/
+│   │   ├── __init__.py                 ✓ Pytest package marker
+│   │   └── test_api_smoke.py           ✓ Full lifecycle smoke tests
 │   └── app/
-│       ├── parsers/
-│       │   └── policy_parser.py        ← Parse IAM JSON policy documents
-│       │                                  Extract: allowed actions, target resources, wildcards
-│       ├── analysis/
-│       │   ├── attack_paths.py         ← Cypher shortest-path queries to find escalation chains
-│       │   ├── blast_radius.py         ← Score how many resources a compromised identity reaches
-│       │   ├── min_cut.py              ← Find minimum permissions to remove to break all paths
-│       │   ├── delta.py                ← Diff attack surface between two scenarios
-│       │   └── simulation.py          ← Predictive what-if: test changes before deploying
-│       └── models/
-│           └── schemas.py              ← Pydantic request/response models for all endpoints
+│       ├── routers/auth.py             ✓ Signup, Login, JWT, AWS credential storage
+│       ├── database/mongo_connection.py ✓ MongoDB Atlas connection helper
+│       └── analysis/
+│           ├── trust_loops.py          ✓ Circular trust detection
+│           ├── shadow_admin.py         ✓ Shadow admin privilege detection
+│           └── pareto_cut.py           ✓ Pareto-optimal minimum cut
 │
 ├── frontend/
+│   ├── Dockerfile                      ✓ Production container (darkstate-client)
 │   └── src/
-│       ├── components/
-│       │   ├── GraphView.js            ← Cytoscape.js interactive attack graph
-│       │   ├── NodePanel.js            ← Sidebar showing selected node details
-│       │   └── RiskBadge.js            ← Color-coded risk level indicator
-│       ├── pages/
-│       │   ├── Dashboard.js            ← Overview of all scenarios and risk scores
-│       │   ├── ScenarioBuilder.js      ← UI to create/delete scenarios
-│       │   └── AttackPaths.js          ← Visual attack path explorer
-│       └── api/
-│           └── client.js               ← All fetch() calls to the backend API
+│       ├── AuthContext.js              ✓ Global JWT auth state
+│       └── pages/
+│           ├── Login.js                ✓ Login form
+│           ├── Signup.js               ✓ Signup form
+│           ├── AWSSetup.js             ✓ AWS credentials configuration
+│           └── AdvancedAnalysis.js     ✓ Trust loops / shadow admin / pareto cut UI
 │
-└── ml-service/
-    ├── Dockerfile                      ← Container for ML service (image: darkstate-ml-service)
+└── scripts/
+    └── synthetic_benchmark.py          ✓ Synthetic load benchmark
+```
+
+---
+
+## Remaining Planned Items
+
+```
+Mini_proj/
+│
+└── ml-service/                         ← Risk scoring microservice (not yet built)
+    ├── Dockerfile
     └── app/
-        └── main.py                     ← Risk scoring, path ranking, anomaly detection
+        └── main.py                     ← POST /score, /rank, /anomaly
+
+# Also planned:
+# - Upstash Redis integration for background task caching
+# - Expanded unit test coverage (test_graph_builder.py, test_policy_parser.py, test_blast_radius.py)
 ```
 
 ---
@@ -290,25 +284,19 @@ Trigger: push or pull_request → main
 │     ├── pytest -q                         (backend-tests.yml)
 │     └── npm install && npm run build      (frontend-build.yml)
 │
-├── Stage 2 — Code Quality
-│     └── SonarCloud                        (sonarcloud.yml)
-│           ├── Static analysis: Python + JavaScript
-│           ├── Security hotspot detection
-│           └── Quality gate — blocks deploy on failure
-│
-├── Stage 3 — Security Scan
+├── Stage 2 — Security Scan
 │     └── Trivy                             (trivy-scan.yml)
 │           ├── Scan filesystem for vulnerable packages
 │           ├── Scan each Docker image after build
 │           └── Fail pipeline on CRITICAL or HIGH CVEs
 │
-├── Stage 4 — Build and Publish   (on merge to main only)
+├── Stage 3 — Build and Publish   (on merge to main only)
 │     └── Build 3 Docker images → push to Docker Hub
 │           ├── darkstate-server        (backend/Dockerfile)
 │           ├── darkstate-client        (frontend/Dockerfile)
 │           └── darkstate-ml-service    (ml-service/Dockerfile)
 │
-└── Stage 5 — Deploy
+└── Stage 4 — Deploy
       ├── Render deploy webhook   → server + ml-service
       └── Vercel CLI              → client (frontend)
 ```
@@ -324,29 +312,60 @@ Trigger: push or pull_request → main
                     └──┬──────────┬───────┘
                        │          │
               ┌────────▼──┐  ┌────▼───────────────────┐
-              │  DOCKER    │  │  SONARCLOUD + TRIVY     │
-              │    HUB     │  │  Code quality + CVE scan│
+              │  DOCKER    │  │       TRIVY SCAN       │
+              │    HUB     │  │        CVE scan        │
               │            │  └─────────────────────────┘
-              │ 3 images   │
+              │ 2 images   │
               └──┬─────┬───┘
                  │     │
         ┌────────▼─┐ ┌─▼──────┐
         │  RENDER   │ │ VERCEL │
+        │ (Free Tier│ │ (Hobby │
+        │   Hack)   │ │ Tier)  │
         │           │ │        │
         │  Backend  │ │ React  │
-        │  :8000    │ │ :3000  │
-        │           │ │        │
-        │ ML Service│ └────────┘
-        │  :8001    │
-        └─────┬─────┘
+        │  :8000    │ │        │
+        └─────┬─────┘ └────────┘
               │
-     ┌────────┴──────────┐
-     │                   │
-┌────▼──────┐   ┌─────────▼────┐
-│  NEO4J    │   │  LOCALSTACK  │
-│  :7687    │   │  :4566       │
-└───────────┘   └──────────────┘
+     ┌────────┴───────────┬───────────────────────┐
+     │                    │                       │
+┌────▼──────┐   ┌─────────▼────┐         ┌────────▼────────┐
+│  UPSTASH  │   │   MONGODB    │         │  NEO4J AURADB   │
+│  REDIS    │   │ ATLAS FREE   │         │   FREE TIER     │
+│(Serverless│   │ (Login/Signup│         │  (Graph Data)   │
+│  Cache)   │   │  Database)   │         │  bolt+s://...   │
+└───────────┘   └──────────────┘         └─────────────────┘
 ```
+
+### Deployment Strategy
+
+1. **Frontend**: Vercel (Hobby Tier). Deploying Next.js/React is one-click. The killer feature is **Preview Deployments** — every PR automatically generates a live, temporary URL for mentors/professors to review progress safely without touching production.
+2. **Backend**: Render (Free Web Service). Deploying a FastAPI Docker container is effortless and rebuilding is automatic from GitHub.
+   - *The Viva Workaround*: The free tier spins down the backend after 15 minutes of inactivity, causing a ~50-second cold start. The workaround: exactly 10 minutes before the Viva presentation, open the Vercel app on a phone and hit "Login" to wake the server up so it is lightning fast during the demo.
+3. **Background Tasks / Caching**: Upstash Redis (Serverless Free Tier). Provides 10,000 free commands per day. Used to offload heavy graph math so Vercel doesn't time out.
+4. **User Database**: MongoDB is used specifically to handle the Login/Signup data logic separately from the graph data.
+
+---
+
+## Multi-Tenant SaaS Architecture (Planned)
+
+To support DarkState as a public-facing SaaS platform where thousands of independent users can register and scan their own AWS environments, the architecture requires strict data isolation and dynamic credential management:
+
+### 1. Account & Workspace Management (MongoDB)
+- Users register and log in via the Frontend.
+- **MongoDB** stores user profiles, session tokens, and "Workspaces" (logical groupings of AWS scans).
+- Each user is assigned a unique `tenant_id`.
+
+### 2. Dynamic AWS Connections
+- The backend will **no longer** use a hardcoded `.env` file for AWS credentials.
+- Instead, users will authorize DarkState to scan their infrastructure by either:
+  1. Providing temporary **AWS STS Credentials** via the UI for a one-off scan.
+  2. Deploying a CloudFormation template in their AWS account that provisions a **Cross-Account IAM Role**, allowing the DarkState backend to securely assume that role dynamically via `boto3`.
+
+### 3. Strict Data Isolation (Neo4j)
+- Because Neo4j acts as a single global graph, user data must be cryptographically separated.
+- Every node (User, Role, Resource) and relationship created by `CloudCollector` will be tagged with the `tenant_id` of the user who initiated the scan.
+- **Query Scoping**: All graph traversal algorithms (Attack Paths, Blast Radius) will append a strict `WHERE n.tenant_id = $tenant_id` clause. This guarantees that Alice can never query or accidentally traverse Bob's AWS infrastructure, ensuring total tenant isolation.
 
 ---
 
@@ -356,7 +375,7 @@ Trigger: push or pull_request → main
 |---|---|---|---|
 | `darkstate-server` | `backend/Dockerfile` | Render | FastAPI backend API |
 | `darkstate-client` | `frontend/Dockerfile` | Vercel | React frontend UI |
-| `darkstate-ml-service` | `ml-service/Dockerfile` | Render | Risk scoring + ML |
+| `darkstate-ml-service` | `ml-service/Dockerfile` | Render | Risk scoring + ML (planned) |
 
 ---
 
@@ -367,9 +386,10 @@ Trigger: push or pull_request → main
 | FastAPI Backend | 8000 | local + Render | Main API server |
 | React Frontend | 3000 | local + Vercel | User interface |
 | ML Service | 8001 | local + Render | Risk scoring (planned) |
-| Neo4j Browser | 7474 | local only | Visual graph explorer |
-| Neo4j Bolt | 7687 | local only | Cypher query driver |
+| Neo4j AuraDB | cloud | AuraDB Free | Graph database (bolt+s://) |
 | LocalStack | 4566 | local only | Simulated AWS IAM |
+| Upstash Redis | cloud | Upstash Free | Caching / Background tasks |
+| MongoDB Atlas | cloud | Atlas Free | Login/Signup user database |
 
 ---
 
@@ -385,7 +405,11 @@ Trigger: push or pull_request → main
 | `backend/app/services/cloud_collector.py` | Service | IAM → Neo4j collection pipeline |
 | `backend/app/services/scenario_builder.py` | Service | JSON → Neo4j scenario builder |
 | `backend/app/parsers/policy_parser.py` | Parser | IAM policy JSON → escalation detection |
-| `backend/app/parsers/escalation_registry.py` | Parser | 12-method IAM escalation lookup table |
+| `backend/app/parsers/escalation_registry.py` | Parser | Python wrapper for escalation methods |
+| `backend/app/parsers/registry.json` | Data | 12-method IAM escalation definitions |
+| `scripts/update_registry.py` | Script | Automates updating the registry.json |
+| `build_complex_scenario.py` | Script | Builds a highly complex AWS environment for testing |
+| `run_analysis_chain.py` | Script | Runs end-to-end analysis on the generated scenario |
 | `backend/app/analysis/attack_paths.py` | Analysis | All paths user→AdminRole, permission-verified |
 | `backend/app/analysis/blast_radius.py` | Analysis | Reachability score 0–100 |
 | `backend/app/analysis/min_cut.py` | Analysis | Two-phase greedy min-cut + AWS fix commands |
@@ -415,9 +439,7 @@ Every file and folder is listed with its purpose.
 Mini_proj/
 │
 ├── README.md                           ← Project overview, setup instructions, usage
-├── NOVELTY.md                          ← Academic novelty claims vs existing tools
 ├── ARCHITECTURE.md                     ← This file — full system design
-├── TESTING.md                          ← How to run all tests locally
 ├── .gitignore                          ← Excludes: .venv, node_modules, .env, __pycache__
 ├── .env.example                        ← Template for environment variables (safe to commit)
 │                                          Contains: NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD,
@@ -425,6 +447,11 @@ Mini_proj/
 ├── docker-compose.yml                  ← Starts Neo4j + LocalStack + backend + ml-service
 │                                          Single command: docker-compose up
 ├── Makefile                            ← Shortcuts: make test, make lint, make up, make down
+│
+├── build_complex_scenario.py           ← Builds a highly complex AWS environment for testing
+├── run_analysis_chain.py               ← End-to-end analysis chain (attack paths, blast radius, min cut)
+├── scripts/
+│   └── update_registry.py              ← Script to update the escalation registry JSON
 │
 ├── trust-policy.json                   ← AWS IAM trust policy for LocalStack role creation
 ├── smoke.json                          ← Sample payload for manual curl testing
@@ -447,9 +474,6 @@ Mini_proj/
 │       │                                  Spins up Neo4j service container for integration tests
 │       ├── frontend-build.yml          ← Runs npm install && npm run build
 │       │                                  Fails pipeline if build has errors
-│       ├── sonarcloud.yml              ← Triggers SonarCloud static analysis
-│       │                                  Checks: code smells, security hotspots, coverage
-│       │                                  Quality gate blocks deploy if thresholds not met
 │       └── trivy-scan.yml             ← Scans filesystem + Docker images for CVEs
 │                                          Fails on CRITICAL or HIGH severity findings
 │
@@ -525,10 +549,12 @@ Mini_proj/
 │       │
 │       ├── parsers/
 │       │   ├── __init__.py
-│       │   └── policy_parser.py        ← Parse IAM JSON policy documents
-│       │                                  Extract allowed actions, resources, wildcards
-│       │                                  Detect: iam:*, sts:AssumeRole on *, s3:GetObject
-│       │                                  Returns structured action-resource relationships
+│       │   ├── policy_parser.py        ← Parse IAM JSON policy documents
+│       │   │                                  Extract allowed actions, resources, wildcards
+│       │   │                                  Detect: iam:*, sts:AssumeRole on *, s3:GetObject
+│       │   │                                  Returns structured action-resource relationships
+│       │   ├── escalation_registry.py  ← Code wrapper for the registry data
+│       │   └── registry.json           ← JSON-based 12 IAM escalation methods lookup table
 │       │
 │       └── analysis/
 │           ├── __init__.py

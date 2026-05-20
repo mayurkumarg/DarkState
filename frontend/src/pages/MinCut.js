@@ -3,12 +3,6 @@ import { useNavigate } from "react-router-dom";
 import { getMinCut } from "../api";
 import { useScenario } from "../ScenarioContext";
 
-// actual response:
-// { target, total_attack_paths, cut_size, explanation,
-//   escalation_cuts: [{ from, to, relationship, paths_eliminated,
-//                        method_id, method_name, permissions, severity, aws_fix }],
-//   assume_cuts:     [{ from, to, relationship, paths_eliminated, aws_fix }] }
-
 const RISK_CLASS = {
   CRITICAL: "badge-critical",
   HIGH:     "badge-high",
@@ -20,7 +14,6 @@ function CutCard({ cut, index }) {
   const isEscalation = cut.relationship === "CAN_ESCALATE";
   return (
     <div className="path-box">
-      {/* header row */}
       <div style={{ display: "flex", alignItems: "center", gap: 8, flexWrap: "wrap", marginBottom: 8 }}>
         <span style={{ color: "#8b949e", fontSize: 12, minWidth: 22 }}>#{index + 1}</span>
         <span style={{ fontWeight: 600, color: "#e6edf3" }}>{cut.from}</span>
@@ -34,12 +27,11 @@ function CutCard({ cut, index }) {
             {cut.severity}
           </span>
         )}
-        <span style={{ marginLeft: "auto", color: "#8b949e", fontSize: 11 }}>
-          eliminates {cut.paths_eliminated} path(s)
+        <span style={{ marginLeft: "auto", fontSize: 11, color: isEscalation ? "#3fb950" : "#e3b341" }}>
+          remediation cost: {cut.cut_cost}
         </span>
       </div>
 
-      {/* method info (escalation only) */}
       {cut.method_name && (
         <div style={{ fontSize: 12, marginBottom: 6, color: "#e6edf3" }}>
           Method: <strong>{cut.method_name}</strong>
@@ -49,14 +41,12 @@ function CutCard({ cut, index }) {
         </div>
       )}
 
-      {/* permissions */}
       {cut.permissions?.length > 0 && (
         <div className="tag-list" style={{ marginBottom: 8 }}>
           {cut.permissions.map((p, i) => <span key={i} className="tag">{p}</span>)}
         </div>
       )}
 
-      {/* AWS CLI fix */}
       {cut.aws_fix && (
         <div className="fix-cmd">{cut.aws_fix}</div>
       )}
@@ -65,20 +55,22 @@ function CutCard({ cut, index }) {
 }
 
 export default function MinCut() {
-  const { selected: scenario } = useScenario();
+  const { selected: scenario, scenarioRoles } = useScenario();
   const navigate = useNavigate();
 
-  const [target, setTarget]   = useState("AdminRole");
-  const [result, setResult]   = useState(null);
+  const [target,  setTarget]  = useState("");
+  const [result,  setResult]  = useState(null);
   const [loading, setLoading] = useState(false);
-  const [error, setError]     = useState(null);
+  const [error,   setError]   = useState(null);
+
+  const effectiveTarget = target.trim() || (scenarioRoles[0] || "AdminRole");
 
   const run = async () => {
     setLoading(true);
     setError(null);
     setResult(null);
     try {
-      const r = await getMinCut(target.trim() || "AdminRole", scenario || undefined);
+      const r = await getMinCut(effectiveTarget, scenario || undefined);
       setResult(r.data);
     } catch (e) {
       setError(e?.response?.data?.detail || e.message || "Request failed");
@@ -89,26 +81,55 @@ export default function MinCut() {
 
   const esc   = result?.escalation_cuts || [];
   const assum = result?.assume_cuts     || [];
+  const noPaths = result && (result.cut_size === 0 || result.total_attack_paths === 0);
 
   return (
     <div>
       <h1>Minimum Cut</h1>
       <p className="subtitle">
-        Fewest edges to remove to eliminate all attack paths. Phase 1 revokes IAM permissions;
-        Phase 2 updates trust policies.
+        Exact minimum-cost remediation set (Edmonds-Karp max-flow).
+        Escalation permission revocations preferred over trust-policy changes.
       </p>
 
       <div className="card">
+        <div style={{ marginBottom: 10 }}>
+          {/* Role picker from scenario */}
+          {scenarioRoles.length > 0 && (
+            <>
+              <div style={{ fontSize: 11, color: "#8b949e", marginBottom: 6 }}>
+                Pick a target role from <strong style={{ color: "#58a6ff" }}>{scenario}</strong>
+              </div>
+              <div style={{ display: "flex", flexWrap: "wrap", gap: 6, marginBottom: 10 }}>
+                {scenarioRoles.slice(0, 20).map(r => (
+                  <button
+                    key={r}
+                    className={target === r ? "btn-blue" : "btn-secondary"}
+                    style={{ padding: "4px 10px", fontSize: 11 }}
+                    onClick={() => setTarget(r)}
+                  >
+                    {r}
+                  </button>
+                ))}
+                {scenarioRoles.length > 20 && (
+                  <span style={{ fontSize: 11, color: "#8b949e", alignSelf: "center" }}>
+                    +{scenarioRoles.length - 20} more — type below
+                  </span>
+                )}
+              </div>
+            </>
+          )}
+        </div>
+
         <div className="input-row">
           <input
             type="text"
-            placeholder="Target role  (default: AdminRole)"
+            placeholder={`Target role (selected: ${effectiveTarget})`}
             value={target}
             onChange={(e) => setTarget(e.target.value)}
             onKeyDown={(e) => e.key === "Enter" && run()}
           />
           <button className="btn-blue" onClick={run} disabled={loading}>
-            {loading ? "Computing…" : "Compute"}
+            {loading ? "Computing…" : "Compute Min Cut"}
           </button>
         </div>
       </div>
@@ -117,11 +138,10 @@ export default function MinCut() {
 
       {result && (
         <>
-          {/* stats */}
           <div className="stat-grid">
             <div className="stat-card">
               <div className="stat-value">{result.total_attack_paths}</div>
-              <div className="stat-label">Attack Paths</div>
+              <div className="stat-label">Attack Sources</div>
             </div>
             <div className="stat-card">
               <div className="stat-value" style={{ color: "#3fb950" }}>{result.cut_size}</div>
@@ -129,78 +149,69 @@ export default function MinCut() {
             </div>
             <div className="stat-card">
               <div className="stat-value" style={{ color: "#ffa657" }}>{esc.length}</div>
-              <div className="stat-label">Escalation Cuts</div>
+              <div className="stat-label">Permission Revocations</div>
             </div>
             <div className="stat-card">
-              <div className="stat-value" style={{ color: "#58a6ff" }}>{assum.length}</div>
-              <div className="stat-label">Trust Policy Cuts</div>
+              <div className="stat-value" style={{ color: "#58a6ff" }}>{result.min_cut_cost ?? "—"}</div>
+              <div className="stat-label">Total Remediation Cost</div>
             </div>
           </div>
 
           {/* Visualize buttons */}
-          {(() => {
-            const cutEdges = result.minimum_cut?.map(c => ({
-              from: c.from,
-              to:   c.to,
-              type: c.relationship,
-            })) || [];
-            const label = `After Min-Cut (${result.cut_size} edge${result.cut_size !== 1 ? "s" : ""} removed)`;
-            return (
-              <div style={{ marginBottom: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
-                <button
-                  className="btn-secondary"
-                  onClick={() => navigate("/graph")}
-                >
-                  ◎ Before Cut
-                </button>
-                <button
-                  className="btn-secondary"
-                  onClick={() => navigate("/graph", {
-                    state: { applyCuts: true, cutEdges, label },
-                  })}
-                >
-                  ◎ After Cut
-                </button>
-                <button
-                  className="btn-blue"
-                  style={{ display: "flex", alignItems: "center", gap: 6 }}
-                  onClick={() => navigate("/graph", {
-                    state: { applyCuts: true, compare: true, cutEdges, label },
-                  })}
-                >
-                  <span style={{ fontSize: 14 }}>⬛⬛</span>
-                  Compare Side by Side
-                </button>
-              </div>
-            );
-          })()}
+          {!noPaths && (
+            <div style={{ marginBottom: 16, display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+              <button className="btn-secondary" onClick={() => navigate("/graph")}>
+                ◎ Before Cut
+              </button>
+              <button
+                className="btn-secondary"
+                onClick={() => navigate("/graph", {
+                  state: {
+                    applyCuts: true,
+                    cutEdges: result.minimum_cut?.map(c => ({ from: c.from, to: c.to, type: c.relationship })) || [],
+                    label: `After Min-Cut (${result.cut_size} edge${result.cut_size !== 1 ? "s" : ""} removed)`,
+                  },
+                })}
+              >
+                ◎ After Cut
+              </button>
+              <button
+                className="btn-blue"
+                onClick={() => navigate("/graph", {
+                  state: {
+                    applyCuts: true, compare: true,
+                    cutEdges: result.minimum_cut?.map(c => ({ from: c.from, to: c.to, type: c.relationship })) || [],
+                    label: `After Min-Cut (${result.cut_size} edge${result.cut_size !== 1 ? "s" : ""} removed)`,
+                  },
+                })}
+              >
+                ⬛⬛ Compare Side by Side
+              </button>
+            </div>
+          )}
 
-          {/* explanation */}
           {result.explanation && (
             <div className="card" style={{ color: "#8b949e", fontSize: 13, lineHeight: 1.6 }}>
               {result.explanation}
             </div>
           )}
 
-          {result.total_attack_paths === 0 ? (
+          {noPaths ? (
             <div className="empty">No attack paths found to <strong>{result.target}</strong>.</div>
           ) : (
             <>
-              {/* Phase 1 */}
               {esc.length > 0 && (
                 <div className="card">
                   <div className="phase-label">
-                    Phase 1 — Surgical: revoke dangerous IAM permissions
+                    Phase 1 — Permission Revocations (cost 1 each)
                   </div>
                   {esc.map((cut, i) => <CutCard key={i} cut={cut} index={i} />)}
                 </div>
               )}
-
-              {/* Phase 2 */}
               {assum.length > 0 && (
                 <div className="card">
                   <div className="phase-label">
-                    Phase 2 — Fallback: update trust policies
+                    Phase 2 — Trust Policy Changes (cost 3 each)
                   </div>
                   {assum.map((cut, i) => <CutCard key={i} cut={cut} index={i} />)}
                 </div>

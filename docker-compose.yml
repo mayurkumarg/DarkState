@@ -1,0 +1,62 @@
+version: "3.9"
+
+# Neo4j runs on AuraDB Free (cloud) — no local container needed.
+# Set NEO4J_URI, NEO4J_USER, NEO4J_PASSWORD in your .env file.
+#
+# MongoDB runs on Atlas Free Tier (cloud) — no local container needed.
+# Set MONGO_URI in your .env file.
+#
+# Only LocalStack (simulated AWS) runs locally.
+
+services:
+
+  localstack:
+    image: localstack/localstack:3
+    container_name: darkstate-localstack
+    ports:
+      - "4566:4566"
+    environment:
+      - SERVICES=iam,sts
+      - DEBUG=0
+    volumes:
+      - localstack_data:/var/lib/localstack
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: darkstate-backend
+    ports:
+      - "8000:8000"
+    env_file:
+      - .env
+    environment:
+      - LOCALSTACK_URL=http://localstack:4566
+    depends_on:
+      localstack:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        - REACT_APP_API_URL=${REACT_APP_API_URL:-http://localhost:8000}
+    container_name: darkstate-frontend
+    ports:
+      - "3000:80"
+    depends_on:
+      - backend
+
+volumes:
+  localstack_data:

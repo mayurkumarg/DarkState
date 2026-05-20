@@ -111,15 +111,25 @@ const STYLE = [
   },
 ];
 
+function sanitizeId(raw) {
+  // Cytoscape uses * as universal selector — escape special characters in IDs
+  return String(raw || "").replace(/\*/g, "wildcard").replace(/[^a-zA-Z0-9_\-:.]/g, "_");
+}
+
 function buildElements(graphData) {
   const elements = [];
   const seenNodes = new Set();
   const seenEdges = new Set();
+  // Map original name → sanitized ID so edges can look it up
+  const nameToId = new Map();
 
   for (const n of graphData.nodes || []) {
-    const id = String(n.id || n.name || "");
-    if (!id || seenNodes.has(id)) continue;
+    const rawId = String(n.id || n.name || "");
+    if (!rawId) continue;
+    const id = sanitizeId(rawId);
+    if (seenNodes.has(id)) continue;
     seenNodes.add(id);
+    nameToId.set(rawId, id);
 
     const labels = Array.isArray(n.labels) ? n.labels : [];
     let type = labels[0] || "Node";
@@ -127,23 +137,30 @@ function buildElements(graphData) {
     else if (labels.includes("Resource")) type = "Resource";
     else if (labels.includes("Role")) type = "Role";
 
+    const isAdminNode = rawId === "AdminRole" ||
+      rawId.toLowerCase().includes("admin") && labels.includes("Role");
+
     elements.push({
       group: "nodes",
       data: {
         id,
-        label: String(n.name || id),
+        label: String(n.name || rawId),
         type,
-        isAdmin: id === "AdminRole" ? "1" : "0",
+        isAdmin: isAdminNode ? "1" : "0",
       },
     });
   }
 
   let ei = 0;
   for (const e of graphData.edges || []) {
-    const src = String(e.source || e.from || "");
-    const tgt = String(e.target || e.to || "");
-    const etype = String(e.type || e.relationship || "REL");
-    if (!src || !tgt || !seenNodes.has(src) || !seenNodes.has(tgt)) continue;
+    const rawSrc = String(e.source || e.from || "");
+    const rawTgt = String(e.target || e.to || "");
+    const etype  = String(e.type || e.relationship || "REL");
+    if (!rawSrc || !rawTgt) continue;
+
+    const src = nameToId.get(rawSrc) || sanitizeId(rawSrc);
+    const tgt = nameToId.get(rawTgt) || sanitizeId(rawTgt);
+    if (!seenNodes.has(src) || !seenNodes.has(tgt)) continue;
 
     const key = `${src}||${tgt}||${etype}`;
     if (seenEdges.has(key)) continue;
@@ -211,26 +228,24 @@ function CytoPane({ containerRef, cyRef, label, badgeColor, stats, loading, plac
         )}
       </div>
 
-      {/* Cytoscape container */}
-      <div
-        ref={containerRef}
-        style={{
-          background: "#0d1117",
-          border: "1px solid #30363d",
-          borderRadius: 8,
-          height: "480px",
-          minHeight: "480px",
-          width: "100%",
-          position: "relative",
-          display: "block",
-          flex: 1,
-        }}
-      >
+      {/* Wrapper handles overlays — Cytoscape container itself has NO React children */}
+      <div style={{ position: "relative", height: "480px", minHeight: "480px", flex: 1 }}>
+        <div
+          ref={containerRef}
+          style={{
+            background: "#0d1117",
+            border: "1px solid #30363d",
+            borderRadius: 8,
+            width: "100%",
+            height: "100%",
+          }}
+        />
         {!stats && !loading && (
           <div style={{
             position: "absolute", top: "50%", left: "50%",
             transform: "translate(-50%,-50%)",
             color: "#8b949e", fontSize: 13, textAlign: "center",
+            pointerEvents: "none",
           }}>
             {placeholder}
           </div>
@@ -240,6 +255,7 @@ function CytoPane({ containerRef, cyRef, label, badgeColor, stats, loading, plac
             position: "absolute", top: "50%", left: "50%",
             transform: "translate(-50%,-50%)",
             color: "#8b949e", fontSize: 13,
+            pointerEvents: "none",
           }}>
             Loading…
           </div>
@@ -283,10 +299,10 @@ export default function GraphView() {
     };
   }, []);
 
-  // Auto-reload when scenario changes
+  // Auto-load on mount and whenever scenario changes
   const prevScenarioRef = useRef(undefined);
   useEffect(() => {
-    if (scenario && scenario !== prevScenarioRef.current) {
+    if (scenario !== prevScenarioRef.current) {
       prevScenarioRef.current = scenario;
       setStats(null);
       setBeforeStats(null);
@@ -355,10 +371,14 @@ export default function GraphView() {
 
         // mount after a tick so refs are attached
         setTimeout(() => {
-          cyBeforeRef.current?.destroy();
-          cyAfterRef.current?.destroy();
-          cyBeforeRef.current = mountCy(beforeRef.current, allElements, setSelected);
-          cyAfterRef.current  = mountCy(afterRef.current, afterElements, setSelected);
+          try {
+            cyBeforeRef.current?.destroy();
+            cyAfterRef.current?.destroy();
+            cyBeforeRef.current = mountCy(beforeRef.current, allElements, setSelected);
+            cyAfterRef.current  = mountCy(afterRef.current, afterElements, setSelected);
+          } catch (err) {
+            setError("Graph render failed: " + (err.message || err));
+          }
         }, 0);
       } else {
         // --- SINGLE MODE ---
@@ -371,8 +391,12 @@ export default function GraphView() {
         setStats({ nodeCount, edgeCount });
 
         setTimeout(() => {
-          cyRef.current?.destroy();
-          cyRef.current = mountCy(containerRef.current, elements, setSelected);
+          try {
+            cyRef.current?.destroy();
+            cyRef.current = mountCy(containerRef.current, elements, setSelected);
+          } catch (err) {
+            setError("Graph render failed: " + (err.message || err));
+          }
         }, 0);
       }
     } catch (e) {
@@ -559,24 +583,24 @@ export default function GraphView() {
               {stats.nodeCount} nodes · {stats.edgeCount} edges
             </div>
           )}
-          <div
-            ref={containerRef}
-            style={{
-              background: "#0d1117",
-              border: "1px solid #30363d",
-              borderRadius: 8,
-              height: "540px",
-              minHeight: "540px",
-              width: "100%",
-              position: "relative",
-              display: "block",
-            }}
-          >
+          {/* Wrapper handles overlays — Cytoscape container itself has NO React children */}
+          <div style={{ position: "relative", height: "540px", minHeight: "540px", width: "100%" }}>
+            <div
+              ref={containerRef}
+              style={{
+                background: "#0d1117",
+                border: "1px solid #30363d",
+                borderRadius: 8,
+                width: "100%",
+                height: "100%",
+              }}
+            />
             {!stats && !loading && !error && (
               <div style={{
                 position: "absolute", top: "50%", left: "50%",
                 transform: "translate(-50%,-50%)",
                 color: "#8b949e", fontSize: 13, textAlign: "center",
+                pointerEvents: "none",
               }}>
                 Select a scenario and click "Load Graph"
               </div>
@@ -586,6 +610,7 @@ export default function GraphView() {
                 position: "absolute", top: "50%", left: "50%",
                 transform: "translate(-50%,-50%)",
                 color: "#8b949e", fontSize: 13,
+                pointerEvents: "none",
               }}>
                 Loading graph…
               </div>

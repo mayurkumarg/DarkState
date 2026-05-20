@@ -1,38 +1,48 @@
 import { createContext, useContext, useState, useEffect, useCallback } from "react";
 import { getScenarios, getScenarioDetail } from "./api";
 
-const DEFAULT = { scenarios: [], selected: "", setSelected: () => {}, scenarioUsers: [], reload: () => {} };
+const DEFAULT = { scenarios: [], selected: "", setSelected: () => {}, scenarioUsers: [], scenarioRoles: [], reload: () => {} };
 const ScenarioContext = createContext(DEFAULT);
 
 export function ScenarioProvider({ children }) {
-  const [scenarios, setScenarios]         = useState([]);   // [{name, nodes, relationships}]
-  const [selected, setSelected]           = useState("");    // scenario name
-  const [scenarioUsers, setScenarioUsers] = useState([]);   // user names in selected scenario
+  const [scenarios, setScenarios]         = useState([]);
+  const [selected, setSelected]           = useState("");
+  const [scenarioUsers, setScenarioUsers] = useState([]);
+  const [scenarioRoles, setScenarioRoles] = useState([]);
+
+  const [neo4jError, setNeo4jError] = useState(null);
 
   const reload = useCallback(() => {
     getScenarios()
-      .then((r) => setScenarios(r.data.value || []))
-      .catch(() => {});
+      .then((r) => {
+        if (r.data.error) {
+          setNeo4jError(r.data.error);
+          setScenarios([]);
+        } else {
+          setNeo4jError(null);
+          setScenarios(r.data.value || []);
+        }
+      })
+      .catch(() => { setNeo4jError("Cannot reach backend"); });
   }, []);
 
   useEffect(() => { reload(); }, [reload]);
 
-  // When scenario changes, load its users
+  // When scenario changes, load its users and roles
   useEffect(() => {
-    if (!selected) { setScenarioUsers([]); return; }
+    if (!selected) { setScenarioUsers([]); setScenarioRoles([]); return; }
     getScenarioDetail(selected)
       .then((r) => {
-        const users = (r.data.nodes || [])
-          .filter((n) => (n.labels || []).includes("User"))
-          .map((n) => n.name);
-        setScenarioUsers(users);
+        const nodes = r.data.nodes || [];
+        setScenarioUsers(nodes.filter((n) => (n.labels || []).includes("User")).map((n) => n.name));
+        setScenarioRoles(nodes.filter((n) => (n.labels || []).includes("Role")).map((n) => n.name));
       })
-      .catch(() => setScenarioUsers([]));
+      .catch(() => { setScenarioUsers([]); setScenarioRoles([]); });
   }, [selected]);
 
   return (
     <ScenarioContext.Provider
-      value={{ scenarios, selected, setSelected, scenarioUsers, reload }}
+      value={{ scenarios, selected, setSelected, scenarioUsers, scenarioRoles, reload, neo4jError }}
     >
       {children}
     </ScenarioContext.Provider>

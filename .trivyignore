@@ -1,0 +1,7 @@
+# Ignore CVEs in frontend/node_modules (not shipped in production Docker image)
+# The frontend Dockerfile runs `npm run build` and copies only /build — no node_modules in image.
+# These are build-time dev dependency vulnerabilities, not runtime.
+
+# Ignore known unfixed issues in indirect Python deps (reviewed, no exploit path in DarkState)
+# Add specific CVE IDs here if Trivy reports them, e.g.:
+# CVE-2023-XXXXX

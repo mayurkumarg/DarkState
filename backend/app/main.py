@@ -1,7 +1,8 @@
+import os
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from app.routers import scenarios, cloud, graph, analysis, parsers
+from app.routers import scenarios, cloud, graph, analysis, parsers, auth
 from app.database.neo4j_connection import neo4j_db
 
 app = FastAPI(
@@ -11,11 +12,15 @@ app = FastAPI(
     redoc_url="/redoc",
 )
 
+_origins_env = os.getenv("ALLOWED_ORIGINS", "*")
+_allowed_origins = [o.strip() for o in _origins_env.split(",")] if _origins_env != "*" else ["*"]
+
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=_allowed_origins,
     allow_methods=["*"],
     allow_headers=["*"],
+    allow_credentials=_origins_env != "*",
 )
 
 
@@ -34,6 +39,7 @@ def test_neo4j():
         return {"error": str(e)}
 
 
+app.include_router(auth.router)
 app.include_router(cloud.router)
 app.include_router(scenarios.router)
 app.include_router(graph.router)

@@ -1,9 +1,13 @@
 import { useState } from "react";
-import { deleteScenario } from "../api";
+import { deleteScenario, collectCloud } from "../api";
 import { useScenario } from "../ScenarioContext";
+import { useAuth } from "../AuthContext";
 import axios from "axios";
+import { useNavigate } from "react-router-dom";
 
-const BASE = "http://localhost:8000";
+const BASE = process.env.REACT_APP_API_URL || "http://localhost:8000";
+
+
 
 const PLACEHOLDER_JSON = `{
   "nodes": [
@@ -24,12 +28,31 @@ const PLACEHOLDER_JSON = `{
 
 export default function Dashboard() {
   const { scenarios, selected, setSelected, reload } = useScenario();
+  const { user } = useAuth();
+  const navigate  = useNavigate();
 
   const [scenarioName, setScenarioName] = useState("");
   const [jsonText, setJsonText]         = useState("");
   const [jsonError, setJsonError]       = useState(null);
   const [building, setBuilding]         = useState(false);
+  const [loadingDemo, setLoadingDemo]   = useState(false);
+  const [collecting, setCollecting]     = useState(false);
   const [msg, setMsg]                   = useState(null);
+
+  const handleLoadDemo = async () => {
+    setLoadingDemo(true);
+    setMsg(null);
+    try {
+      await axios.post(`${BASE}/scenario/demo/load`);
+      setMsg({ type: "ok", text: "EnterpriseAttack demo loaded — 100 nodes, 11 attack paths." });
+      reload();
+      setSelected("EnterpriseAttack");
+    } catch (e) {
+      setMsg({ type: "err", text: e?.response?.data?.detail || e.message });
+    } finally {
+      setLoadingDemo(false);
+    }
+  };
 
   const handleBuild = async () => {
     const name = scenarioName.trim();
@@ -72,6 +95,40 @@ export default function Dashboard() {
     }
   };
 
+  const handleCollectAll = async () => {
+    // Auto-generate a scenario name tied to the AWS account ID + profile name
+    const accountId   = user?.aws_account_id;
+    const profileName = user?.aws_profile_name;
+    const ts          = new Date().toISOString().slice(0, 10);
+    const autoName    = accountId
+      ? (profileName && profileName !== accountId ? `AWS-${accountId}-${profileName}` : `AWS-${accountId}`)
+      : `AWSLive-${ts}`;
+    // Never use the currently-selected scenario as the collection target —
+    // always derive the name from the AWS account (backend does this too,
+    // but we pass it explicitly so the UI message is accurate).
+    const name = scenarioName.trim() || autoName;
+    setCollecting(true);
+    setMsg(null);
+    try {
+      const r = await collectCloud(name);   // uses JWT → tenant credentials
+      const d = r.data;
+      if (d.error) throw new Error(d.error);
+      // Use the canonical name the backend resolved (may differ from autoName)
+      const collectedName = d.scenario_name || name;
+      setMsg({
+        type: "ok",
+        text: `Collected into "${collectedName}" — ${d.users} users, ${d.roles} roles, `
+            + `${d.can_assume_edges} trust edges, ${d.can_escalate_edges} escalation edges.`,
+      });
+      reload();
+      setSelected(collectedName);   // auto-select the scenario returned by backend
+    } catch (e) {
+      setMsg({ type: "err", text: e?.response?.data?.detail || e.message });
+    } finally {
+      setCollecting(false);
+    }
+  };
+
   const handleDelete = async (name) => {
     if (!window.confirm(`Delete scenario "${name}"?`)) return;
     setMsg(null);
@@ -99,6 +156,19 @@ export default function Dashboard() {
           {msg.text}
         </div>
       )}
+
+      {/* ── Demo scenario ── */}
+      <div className="card" style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+        <div>
+          <div style={{ fontWeight: 600, marginBottom: 4 }}>Enterprise Attack Demo</div>
+          <div style={{ fontSize: 12, color: "#8b949e" }}>
+            100-node synthetic scenario — 12 users, 62 roles, 26 resources, 11 attack paths (Methods 1–27)
+          </div>
+        </div>
+        <button className="btn-blue" onClick={handleLoadDemo} disabled={loadingDemo}>
+          {loadingDemo ? "Loading…" : "Load Demo Scenario"}
+        </button>
+      </div>
 
       {/* ── Builder ── */}
       <div className="card">
@@ -149,6 +219,54 @@ export default function Dashboard() {
           </button>
           <span style={{ fontSize: 11, color: "#8b949e" }}>
             Supported edge types: CAN_ASSUME · CAN_ESCALATE (+ method_id) · HAS_ACCESS
+          </span>
+        </div>
+      </div>
+
+      {/* ── Live collection ── */}
+      <div className="card">
+        <h3>Collect Live IAM</h3>
+        <p style={{ fontSize: 13, color: "#8b949e", marginBottom: 12 }}>
+          Pull real IAM state into the graph. Uses your connected AWS account credentials.
+          A scenario is auto-created from your AWS account ID. Override by typing a name above.
+        </p>
+
+        {/* AWS status banner */}
+        {user?.aws_configured ? (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, padding: "8px 12px", background: "#0d1117", border: "1px solid #3fb950", borderRadius: 6 }}>
+            <span style={{ color: "#3fb950", fontSize: 13 }}>● AWS connected</span>
+            <span style={{ fontSize: 12, color: "#8b949e" }}>
+              Account <strong style={{ color: "#e6edf3" }}>{user.aws_account_id}</strong>
+              &nbsp;·&nbsp;{user.aws_region}
+            </span>
+            <button onClick={() => navigate("/aws-setup")} style={{ marginLeft: "auto", background: "none", border: "1px solid #30363d", borderRadius: 4, color: "#8b949e", fontSize: 11, padding: "2px 8px", cursor: "pointer" }}>
+              Change
+            </button>
+          </div>
+        ) : (
+          <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 12, padding: "8px 12px", background: "#0d1117", border: "1px solid #e3b341", borderRadius: 6 }}>
+            <span style={{ color: "#e3b341", fontSize: 13 }}>● Using LocalStack</span>
+            <span style={{ fontSize: 12, color: "#8b949e" }}>No AWS account connected</span>
+            <button onClick={() => navigate("/aws-setup")} style={{ marginLeft: "auto", background: "#1c2a1e", border: "1px solid #3fb950", borderRadius: 4, color: "#3fb950", fontSize: 11, padding: "2px 8px", cursor: "pointer" }}>
+              Connect AWS
+            </button>
+          </div>
+        )}
+
+        <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
+          <button className="btn-blue" onClick={handleCollectAll} disabled={collecting}>
+            {collecting ? "Collecting…" : `Collect from ${user?.aws_configured ? "AWS" : "LocalStack"}`}
+          </button>
+          <span style={{ fontSize: 11, color: "#8b949e" }}>
+            {scenarioName.trim()
+              ? <>Into: <strong style={{ color: "#58a6ff" }}>{scenarioName.trim()}</strong></>
+              : <span style={{ color: "#8b949e" }}>Will auto-create: <strong style={{ color: "#58a6ff" }}>{
+                  user?.aws_account_id
+                    ? (user?.aws_profile_name && user.aws_profile_name !== user.aws_account_id
+                        ? `AWS-${user.aws_account_id}-${user.aws_profile_name}`
+                        : `AWS-${user.aws_account_id}`)
+                    : `AWSLive-${new Date().toISOString().slice(0, 10)}`
+                }</strong></span>}
           </span>
         </div>
       </div>

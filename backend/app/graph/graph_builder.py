@@ -63,7 +63,7 @@ class GraphBuilder:
             "target": target,
             "scenario": scenario
         })
-    def create_user_node(self, username, scenario_name=None, allowed_permissions=None):
+    def create_user_node(self, username, scenario_name=None, allowed_permissions=None, tenant_id: str = None):
         params = {"username": username}
         if scenario_name:
             params["scenario_name"] = scenario_name
@@ -73,16 +73,22 @@ class GraphBuilder:
             if allowed_permissions is not None:
                 query += " SET u.allowed_permissions = $allowed_permissions"
                 params["allowed_permissions"] = allowed_permissions
+            if tenant_id is not None:
+                query += " SET u.tenant_id = $tenant_id"
+                params["tenant_id"] = tenant_id
             neo4j_db.run_query(query, params)
         else:
             query = "MERGE (u:User {name: $username})"
             if allowed_permissions is not None:
                 query += " SET u.allowed_permissions = $allowed_permissions"
                 params["allowed_permissions"] = allowed_permissions
+            if tenant_id is not None:
+                query += " SET u.tenant_id = $tenant_id"
+                params["tenant_id"] = tenant_id
             neo4j_db.run_query(query, params)
 
 
-    def create_role_node(self, role_name, scenario_name=None, allowed_permissions=None):
+    def create_role_node(self, role_name, scenario_name=None, allowed_permissions=None, tenant_id: str = None):
         params = {"role_name": role_name}
         if scenario_name:
             params["scenario_name"] = scenario_name
@@ -92,12 +98,18 @@ class GraphBuilder:
             if allowed_permissions is not None:
                 query += " SET r.allowed_permissions = $allowed_permissions"
                 params["allowed_permissions"] = allowed_permissions
+            if tenant_id is not None:
+                query += " SET r.tenant_id = $tenant_id"
+                params["tenant_id"] = tenant_id
             neo4j_db.run_query(query, params)
         else:
             query = "MERGE (r:Role {name: $role_name})"
             if allowed_permissions is not None:
                 query += " SET r.allowed_permissions = $allowed_permissions"
                 params["allowed_permissions"] = allowed_permissions
+            if tenant_id is not None:
+                query += " SET r.tenant_id = $tenant_id"
+                params["tenant_id"] = tenant_id
             neo4j_db.run_query(query, params)
 
 
@@ -164,28 +176,36 @@ class GraphBuilder:
         })
 
 
-    def create_resource_node(self, resource_name, resource_type="Resource", scenario_name=None):
+    def create_resource_node(self, resource_name, resource_type="Resource", scenario_name=None, tenant_id: str = None):
         """
         Create a :Resource node in the graph.
         resource_type holds the AWS service type, e.g. "S3Bucket", "SecretsManager".
         """
         if scenario_name:
-            query = """
-            MERGE (r:Resource {name: $resource_name, resource_type: $resource_type, scenario: $scenario_name})
-            """
-            neo4j_db.run_query(query, {
+            params = {
                 "resource_name": resource_name,
                 "resource_type": resource_type,
                 "scenario_name": scenario_name,
-            })
+            }
+            query = """
+            MERGE (r:Resource {name: $resource_name, resource_type: $resource_type, scenario: $scenario_name})
+            """
+            if tenant_id is not None:
+                query += " SET r.tenant_id = $tenant_id"
+                params["tenant_id"] = tenant_id
+            neo4j_db.run_query(query, params)
         else:
+            params = {
+                "resource_name": resource_name,
+                "resource_type": resource_type,
+            }
             query = """
             MERGE (r:Resource {name: $resource_name, resource_type: $resource_type})
             """
-            neo4j_db.run_query(query, {
-                "resource_name": resource_name,
-                "resource_type": resource_type,
-            })
+            if tenant_id is not None:
+                query += " SET r.tenant_id = $tenant_id"
+                params["tenant_id"] = tenant_id
+            neo4j_db.run_query(query, params)
 
 
     def create_escalation_edge(self, source, target, method_id, method_name, permissions, severity, effort_score=3, scenario_name=None):

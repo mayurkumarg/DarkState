@@ -1,7 +1,15 @@
 boto3
 fastapi
+redis
 uvicorn
 neo4j
 pydantic
 python-dateutil
 pytz
+networkx
+pymongo
+python-jose[cryptography]
+passlib[bcrypt]
+python-multipart
+python-dotenv
+bcrypt==4.0.1
