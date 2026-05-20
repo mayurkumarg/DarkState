@@ -101,32 +101,28 @@ When a user interacts with the DarkState SaaS platform, the system executes the 
 
 ## Quick Start (Docker Compose — recommended)
 
-> Requires: Docker & Docker Compose, plus free cloud accounts for Neo4j AuraDB and MongoDB Atlas (see below).
+> **Only requirement: Docker Desktop** — no cloud accounts, no manual installs.
 
 ```bash
-git clone https://github.com/YOUR_USERNAME/YOUR_REPO.git
-cd YOUR_REPO
+git clone https://github.com/The-DarkState-Mini-Project/DarkState_Main.git
+cd DarkState_Main
 
-# 1. Copy the environment template and fill in your credentials
-cp .env.example .env
-# Edit .env: set NEO4J_URI, NEO4J_PASSWORD, MONGO_URI, JWT_SECRET
+cp .env.example .env          # defaults work as-is for local dev
 
-# 2. Start everything (LocalStack + Backend + Frontend)
 docker compose up --build
-
-# Frontend → http://localhost:3000
-# Backend  → http://localhost:8000
-# API docs → http://localhost:8000/docs
 ```
 
-### Free cloud services needed
+That's it. Docker Compose starts all five services automatically:
 
-| Service | Free tier | What it stores |
-|---|---|---|
-| [Neo4j AuraDB](https://console.neo4j.io) | 1 free instance | IAM graph data |
-| [MongoDB Atlas](https://cloud.mongodb.com) | 512 MB cluster | User accounts |
+| Service | URL |
+|---|---|
+| Frontend | http://localhost:3000 |
+| Backend API | http://localhost:8000 |
+| API Docs (Swagger) | http://localhost:8000/docs |
+| Neo4j Browser | http://localhost:7474 |
+| LocalStack (simulated AWS) | http://localhost:4566 |
 
-Both have a free tier that is sufficient for development and demos.
+First run pulls ~1 GB of images (Neo4j, MongoDB, LocalStack). Subsequent starts are fast.
 
 ---
 
