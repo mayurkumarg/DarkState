@@ -1,45 +1,97 @@
-version: "3.9"
-
-# Quick start:
+# DarkState — full local stack.
+#
 #   cp .env.example .env
-#   Set MONGO_URI in .env to the Atlas URI (get from project owner)
 #   docker compose up --build
+#
+# Everything runs locally; no cloud account of any kind is required. The `seed`
+# service provisions the demo IAM lab into LocalStack once the container is
+# healthy, so the app has data to analyse the moment it comes up.
+#
+#   UI        http://localhost:3000
+#   API docs  http://localhost:8000/docs
+#   Neo4j     http://localhost:7474  (neo4j / darkstate123)
+
+name: darkstate
 
 services:
 
+  # ── Graph database ──────────────────────────────────────────────────────────
   neo4j:
     image: neo4j:5-community
     container_name: darkstate-neo4j
     ports:
-      - "7474:7474"   # browser UI  → http://localhost:7474
-      - "7687:7687"   # bolt protocol
+      - "7474:7474"   # HTTP browser
+      - "7687:7687"   # Bolt
     environment:
-      - NEO4J_AUTH=neo4j/darkstate123
+      NEO4J_AUTH: neo4j/${NEO4J_PASSWORD:-darkstate123}
+      NEO4J_server_memory_heap_max__size: 1G
+      NEO4J_server_memory_pagecache_size: 512M
     volumes:
       - neo4j_data:/data
     healthcheck:
-      test: ["CMD", "wget", "-qO-", "http://localhost:7474"]
-      interval: 15s
-      timeout: 10s
-      retries: 12
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 20
       start_period: 30s
+    restart: unless-stopped
 
+  # ── User accounts ───────────────────────────────────────────────────────────
+  # Local by default so a fresh clone runs with zero external accounts.
+  # Point MONGO_URI at Atlas in .env to use a hosted cluster instead.
+  mongo:
+    image: mongo:7
+    container_name: darkstate-mongo
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      test: ["CMD", "mongosh", "--quiet", "--eval", "db.adminCommand('ping')"]
+      interval: 10s
+      timeout: 5s
+      retries: 12
+      start_period: 15s
+    restart: unless-stopped
+
+  # ── Simulated AWS ───────────────────────────────────────────────────────────
   localstack:
     image: localstack/localstack:3
     container_name: darkstate-localstack
     ports:
       - "4566:4566"
     environment:
-      - SERVICES=iam,sts
-      - DEBUG=0
+      SERVICES: iam,sts,s3
+      DEBUG: "0"
+      PERSISTENCE: "0"
     volumes:
       - localstack_data:/var/lib/localstack
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:4566/_localstack/health"]
+      test: ["CMD-SHELL", "curl -sf http://localhost:4566/_localstack/health || exit 1"]
       interval: 10s
       timeout: 5s
-      retries: 10
+      retries: 20
+      start_period: 20s
+    restart: unless-stopped
 
+  # ── One-shot lab provisioning ───────────────────────────────────────────────
+  seed:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: darkstate-seed
+    command: ["python", "/scripts/seed_localstack.py"]
+    environment:
+      LOCALSTACK_URL: http://localstack:4566
+      AWS_DEFAULT_REGION: ${AWS_DEFAULT_REGION:-us-east-1}
+    volumes:
+      - ./scripts:/scripts:ro
+    depends_on:
+      localstack:
+        condition: service_healthy
+    restart: "no"
+
+  # ── API ─────────────────────────────────────────────────────────────────────
   backend:
     build:
       context: ./backend
@@ -50,38 +102,45 @@ services:
     env_file:
       - .env
     environment:
-      # Override Neo4j to use the Docker service name
-      - NEO4J_URI=bolt://neo4j:7687
-      - NEO4J_USER=neo4j
-      - NEO4J_PASSWORD=darkstate123
-      # MONGO_URI is read from .env (Atlas) — not overridden
-      - LOCALSTACK_URL=http://localstack:4566
-      - USE_REAL_AWS=false
+      # Service names override whatever .env holds for localhost development.
+      NEO4J_URI: bolt://neo4j:7687
+      NEO4J_USER: neo4j
+      NEO4J_PASSWORD: ${NEO4J_PASSWORD:-darkstate123}
+      MONGO_URI: ${MONGO_URI:-mongodb://mongo:27017}
+      LOCALSTACK_URL: http://localstack:4566
+      USE_REAL_AWS: "false"
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-http://localhost:3000}
     depends_on:
       neo4j:
+        condition: service_healthy
+      mongo:
         condition: service_healthy
       localstack:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/"]
+      test: ["CMD-SHELL", "python -c \"import urllib.request; urllib.request.urlopen('http://localhost:8000/health')\""]
       interval: 10s
       timeout: 5s
-      retries: 10
-      start_period: 30s
+      retries: 12
+      start_period: 20s
+    restart: unless-stopped
 
+  # ── UI ──────────────────────────────────────────────────────────────────────
   frontend:
     build:
       context: ./frontend
       dockerfile: Dockerfile
       args:
-        - REACT_APP_API_URL=${REACT_APP_API_URL:-http://localhost:8000}
+        REACT_APP_API_URL: ${REACT_APP_API_URL:-http://localhost:8000}
     container_name: darkstate-frontend
     ports:
       - "3000:80"
     depends_on:
       backend:
         condition: service_healthy
+    restart: unless-stopped
 
 volumes:
   neo4j_data:
+  mongo_data:
   localstack_data:

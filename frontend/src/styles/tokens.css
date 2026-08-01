@@ -1,0 +1,127 @@
+/*
+ * Design tokens.
+ *
+ * Every colour, space, and type value in the app resolves to one of these.
+ * Nothing else should hardcode a hex value — that is what produced six
+ * slightly different greys and four different card paddings across the pages.
+ */
+
+:root {
+  /* ── Surfaces ─────────────────────────────────────────────────────────── */
+  --surface-base:     #0b0f16;   /* page background */
+  --surface-raised:   #141a23;   /* cards, sidebar */
+  --surface-overlay:  #1b222d;   /* hover, inputs on raised surfaces */
+  --surface-sunken:   #080b11;   /* code blocks, graph canvas */
+
+  /* ── Borders ──────────────────────────────────────────────────────────── */
+  --border-subtle:   #232b36;
+  --border-default:  #2f3946;
+  --border-strong:   #3d4859;
+
+  /* ── Text ─────────────────────────────────────────────────────────────── */
+  --text-primary:    #e8eef6;
+  --text-secondary:  #93a1b3;
+  --text-muted:      #64748b;
+  --text-inverse:    #0b0f16;
+
+  /* ── Brand ────────────────────────────────────────────────────────────── */
+  --accent:          #4a9eff;
+  --accent-hover:    #6cb2ff;
+  --accent-subtle:   rgba(74, 158, 255, 0.12);
+  --accent-border:   rgba(74, 158, 255, 0.35);
+
+  /* ── Severity ─────────────────────────────────────────────────────────── */
+  --critical:        #ff6b63;
+  --critical-bg:     rgba(255, 107, 99, 0.12);
+  --critical-border: rgba(255, 107, 99, 0.35);
+
+  --high:            #ff9f45;
+  --high-bg:         rgba(255, 159, 69, 0.12);
+  --high-border:     rgba(255, 159, 69, 0.35);
+
+  --medium:          #e8c14a;
+  --medium-bg:       rgba(232, 193, 74, 0.12);
+  --medium-border:   rgba(232, 193, 74, 0.35);
+
+  --low:             #3fcf6d;
+  --low-bg:          rgba(63, 207, 109, 0.12);
+  --low-border:      rgba(63, 207, 109, 0.35);
+
+  --none:            #64748b;
+  --none-bg:         rgba(100, 116, 139, 0.12);
+  --none-border:     rgba(100, 116, 139, 0.35);
+
+  /* ── Graph palette ────────────────────────────────────────────────────── */
+  --node-user:       #4a9eff;
+  --node-role:       #b07cf0;
+  --node-resource:   #3fcf6d;
+  --edge-assume:     #48566b;
+  --edge-escalate:   #ff6b63;
+  --edge-access:     #2f7a4d;
+
+  /* ── Spacing (4px base) ───────────────────────────────────────────────── */
+  --space-1:  4px;
+  --space-2:  8px;
+  --space-3:  12px;
+  --space-4:  16px;
+  --space-5:  20px;
+  --space-6:  24px;
+  --space-8:  32px;
+  --space-10: 40px;
+  --space-12: 48px;
+
+  /* ── Radii ────────────────────────────────────────────────────────────── */
+  --radius-sm:   4px;
+  --radius-md:   6px;
+  --radius-lg:   10px;
+  --radius-xl:   14px;
+  --radius-full: 999px;
+
+  /* ── Typography ───────────────────────────────────────────────────────── */
+  --font-sans: "Inter", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "JetBrains Mono", "SF Mono", Consolas, "Courier New", monospace;
+
+  --text-xs:   11px;
+  --text-sm:   12px;
+  --text-base: 13px;
+  --text-md:   14px;
+  --text-lg:   16px;
+  --text-xl:   20px;
+  --text-2xl:  26px;
+  --text-3xl:  34px;
+
+  --leading-tight:  1.25;
+  --leading-normal: 1.55;
+  --leading-loose:  1.8;
+
+  /* ── Elevation ────────────────────────────────────────────────────────── */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.3);
+  --shadow-md: 0 4px 12px rgba(0, 0, 0, 0.35);
+  --shadow-lg: 0 12px 32px rgba(0, 0, 0, 0.45);
+
+  /* ── Motion ───────────────────────────────────────────────────────────── */
+  --ease: cubic-bezier(0.4, 0, 0.2, 1);
+  --duration-fast: 120ms;
+  --duration-base: 180ms;
+
+  /* ── Layout ───────────────────────────────────────────────────────────── */
+  --sidebar-width: 240px;
+  --content-max:   1440px;
+}
+
+/* Severity is referenced generically throughout the app, so each level maps
+   its three tokens onto a shared set the components can read. */
+[data-severity="CRITICAL"] { --severity: var(--critical); --severity-bg: var(--critical-bg); --severity-border: var(--critical-border); }
+[data-severity="HIGH"]     { --severity: var(--high);     --severity-bg: var(--high-bg);     --severity-border: var(--high-border); }
+[data-severity="MEDIUM"]   { --severity: var(--medium);   --severity-bg: var(--medium-bg);   --severity-border: var(--medium-border); }
+[data-severity="LOW"]      { --severity: var(--low);      --severity-bg: var(--low-bg);      --severity-border: var(--low-border); }
+[data-severity="NONE"],
+[data-severity="UNKNOWN"]  { --severity: var(--none);     --severity-bg: var(--none-bg);     --severity-border: var(--none-border); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
+}
