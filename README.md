@@ -1,6 +1,6 @@
 # DarkState
 
-**Graph-based attack path analysis for AWS IAM.**
+**Cloud security posture analysis, prioritised by what an attacker can actually reach.**
 
 An AWS account's real security posture is not the list of policies attached to
 each identity — it is the *transitive closure* of what those policies let each
@@ -8,18 +8,48 @@ identity become. A developer with no admin permissions, who can assume a role,
 that can assume another role, that can rewrite an IAM policy, is in practice an
 administrator. Nothing in the AWS console shows you that.
 
-DarkState models the account as a directed graph of identities, permissions,
-and resources, then answers four questions:
+DarkState models the account as a directed graph of identities, permissions, and
+resources, then uses that graph twice: to find attack paths, and to decide which
+security findings actually matter.
 
 | Question | Answer |
 |---|---|
+| What is wrong, and what do I fix first? | **Findings** — 16 detections, ranked by severity *and* reachability |
+| Are we compliant? | **Compliance** — CIS AWS Foundations and NIST CSF, control by control |
+| How are we doing overall, and are we improving? | **Posture** — a graded score with snapshot history |
 | Who can reach administrative privilege, and how? | **Attack paths** — every route, ranked by attacker effort |
-| What does compromising this identity actually cost? | **Blast radius** — 0-100 across reach, admin proximity, and data exposure |
+| What does compromising this identity cost? | **Blast radius** — 0-100 across reach, admin proximity, data exposure |
 | What is the cheapest complete fix? | **Minimum cut** — provably minimal set of IAM changes, via max-flow |
 | What if I grant this permission? | **Simulation** — measured before the change ships |
 
 Everything runs locally against [LocalStack](https://localstack.cloud/). No AWS
 account is required.
+
+---
+
+## What makes it different
+
+Configuration scanners — Prowler, Security Hub, ScoutSuite — report a wildcard
+IAM policy identically whether the role is unreachable or every developer can
+assume it. Those are not the same problem, and presenting them the same way is
+why security teams drown in findings they cannot triage.
+
+DarkState has the reachability graph, so every finding is scored by how exposed
+its entity actually is: how many users can reach it, its blast radius, and
+whether it sits on a path to privilege.
+
+```
+CRITICAL  GroupManagerRole can escalate to administrative privilege
+          P1 · exposure 81 · reachable by 4 identities · on an attack path
+
+CRITICAL  InlineWriterRole can escalate to administrative privilege
+          P1 · exposure 48 · reachable by 1 identity · on an attack path
+```
+
+Same severity, same detection, different urgency — and the tool says so rather
+than leaving you to work it out. Severity still dominates, so a critical issue
+is never buried; exposure decides the order *within* a severity band, which is
+exactly where a flat list is least useful.
 
 ---
 
@@ -45,14 +75,18 @@ a deliberately vulnerable IAM lab.
 Then, in the UI:
 
 1. Sign up — the account is local to your machine.
-2. Click **Collect from LocalStack** on the Dashboard.
-3. Open **Attack Paths** and start from `DevUser`.
+2. Click **Collect from LocalStack** on the overview.
+3. Read the posture grade, then open **Findings**.
 
 You should see `DevUser` reach `AdminRole` through `SupportRole`, which holds
 `iam:CreatePolicyVersion` — the ability to rewrite any managed policy into
-administrator access.
+administrator access — reported as a P1 finding with the exact remediation
+command, the CIS control it fails, and how many identities can reach it.
 
-Prefer a larger graph? The Dashboard also loads a bundled 100-node enterprise
+Press <kbd>Ctrl</kbd>+<kbd>K</kbd> anywhere to search identities, findings, and
+resources by name.
+
+Prefer a larger graph? The overview also loads a bundled 100-node enterprise
 scenario with no cloud dependency at all.
 
 ---
@@ -116,7 +150,49 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for the full picture.
 
 ---
 
-## The analysis engine
+## The security engine
+
+### Findings — 16 detections with real evidence
+
+Each finding states a *consequence* rather than restating the condition, carries
+the facts that triggered it so it can be verified, and gives a remediation an
+engineer can run today. Detections cover privilege escalation, excessive
+permissions, trust relationships, credential hygiene, authentication, data
+exposure, and governance.
+
+Adding a detection means adding one generator function and declaring which
+compliance controls it tests. Nothing else changes.
+
+### Compliance — with an honesty property
+
+Controls map to CIS AWS Foundations Benchmark v3.0 and NIST CSF 2.0. The view
+has **three** states, not two:
+
+- **fail** — a detection tested this control and found violations
+- **pass** — a detection tested it and found none
+- **not assessed** — no detection covers it yet
+
+A control nothing has tested is never reported as passing, and coverage is
+stated next to the pass rate. Overstating compliance is the most damaging thing
+a compliance view can do: it tells a team they are covered where nothing was
+checked.
+
+### Posture — a score that can actually show progress
+
+Findings are damped by severity and weighted by exposure, then mapped through
+exponential decay rather than subtracted from 100. Straight subtraction bottoms
+out — a badly misconfigured account scores zero, and so does one twice as bad,
+so the number cannot distinguish them or show that remediation is working.
+
+| Environment | Score |
+|---|---|
+| Clean | 100 (A) |
+| One reachable critical | 78 (C) |
+| Three reachable criticals | 56 (D) |
+| Ten reachable criticals | 28 (F) |
+
+Snapshots make it comparable over time, so a team can prove last quarter's work
+moved the number — and CI can fail a build that regresses it.
 
 ### Attack paths — Dijkstra over attacker effort
 
@@ -223,14 +299,24 @@ coexist as separate scenarios rather than overwriting each other.
 
 ## Security notes
 
+DarkState stores cloud credentials, so its own security matters.
+
 - Passwords are bcrypt-hashed; input longer than bcrypt's 72-byte limit is
   pre-hashed rather than silently truncated.
-- AWS secret keys are Fernet-encrypted before storage and never returned.
+- AWS secret keys are Fernet-encrypted before storage and never returned by the
+  API.
+- Rate limiting is strictest on login and signup — without it, that endpoint is
+  an open password-guessing oracle. Shared across workers when Redis is
+  configured, per-process otherwise, and `/health/detailed` says which.
 - `ENVIRONMENT=production` refuses to start with the development JWT secret or
   a wildcard CORS origin.
+- Security headers and a request-id header on every response.
 - Destructive endpoints require authentication.
-- Every error returns the same envelope, and internal details never reach the
-  client.
+- Every error returns the same envelope; internal details never reach the client.
+
+Known gaps before production use — no refresh tokens, no RBAC, no persisted
+audit log — are listed with suggested fixes in
+[DEPLOYMENT.md](docs/DEPLOYMENT.md#known-gaps-before-production).
 
 ---
 
@@ -239,6 +325,7 @@ coexist as separate scenarios rather than overwriting each other.
 | Document | Contents |
 |---|---|
 | [SETUP.md](docs/SETUP.md) | Installation, configuration, troubleshooting |
+| [DEPLOYMENT.md](docs/DEPLOYMENT.md) | Running it in production, and what credentials are actually needed |
 | [ARCHITECTURE.md](docs/ARCHITECTURE.md) | System design and layering |
 | [API.md](docs/API.md) | Endpoint reference |
 | [ALGORITHMS.md](docs/ALGORITHMS.md) | Complexity analysis |
