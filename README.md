@@ -66,22 +66,59 @@ That is the whole setup — no cloud accounts, no API keys, nothing to sign up
 for. Compose starts Neo4j, MongoDB, and LocalStack, then seeds LocalStack with
 a deliberately vulnerable IAM lab.
 
+**From an empty Docker install to a working, verified stack takes about 45
+seconds.** Confirm it yourself:
+
+```bash
+make verify
+```
+
+That walks the entire workflow — collection, graph persistence, every analysis,
+findings, compliance, search, snapshots, all three report formats, re-collection
+and rate limiting — with 54 assertions.
+
 | Service | URL | Credentials |
 |---|---|---|
 | Web UI | http://localhost:3000 | create an account on first visit |
 | API docs | http://localhost:8000/docs | — |
 | Neo4j browser | http://localhost:7474 | `neo4j` / `darkstate123` |
 
-Then, in the UI:
+---
 
-1. Sign up — the account is local to your machine.
-2. Click **Collect from LocalStack** on the overview.
-3. Read the posture grade, then open **Findings**.
+## A five-minute walkthrough
 
-You should see `DevUser` reach `AdminRole` through `SupportRole`, which holds
-`iam:CreatePolicyVersion` — the ability to rewrite any managed policy into
-administrator access — reported as a P1 finding with the exact remediation
-command, the CIS control it fails, and how many identities can reach it.
+1. **Sign up** at http://localhost:3000. The account is local to your machine.
+
+2. **Collect from LocalStack** on the overview. This reads the seeded IAM
+   account through boto3, derives the graph, and writes it to Neo4j.
+
+3. **Read the grade.** The lab scores around **29/100, grade F**, with a
+   headline naming the identity to start with.
+
+4. **Open Findings.** Around 18 findings, ranked by priority. The top one is
+   `AdminRole has unrestricted administrative permissions` — expand it for the
+   consequence, the evidence, the CIS control it fails, and a runnable fix.
+
+   Note the ordering: `SupportRole` and `LegacyIntegrationRole` are both
+   CRITICAL, but the one more identities can reach ranks higher. That is the
+   graph deciding priority.
+
+5. **Open Compliance.** CIS shows the pass rate over *assessed* controls, with
+   coverage stated next to it — untested controls are never counted as passing.
+
+6. **Open Graph**, search for `DevUser`, and click **Trace attack paths**. The
+   path animates hop by hop:
+
+   ```
+   DevUser → DevRole → SupportRole ⇛ AdminRole
+                       (Create new policy version)
+   ```
+
+   Toggle **Escalations only** to drop the graph from 24 nodes to the 5 that
+   carry an escalation.
+
+7. **Open Reports** and download the executive HTML. Print it to PDF — that is
+   the artefact you would hand an auditor.
 
 Press <kbd>Ctrl</kbd>+<kbd>K</kbd> anywhere to search identities, findings, and
 resources by name.
@@ -250,10 +287,19 @@ Complexity analysis in [docs/ALGORITHMS.md](docs/ALGORITHMS.md).
 make install       # backend and frontend dependencies
 make dev-backend   # API with autoreload on :8000
 make dev-frontend  # UI dev server on :3000
-make test          # 118 backend tests, no database needed
+make test          # 194 unit tests, no database needed
+make verify        # 54 end-to-end checks against a running stack
 make lint          # ruff
 make help          # every target
 ```
+
+Two layers of testing, because they catch different things. The unit suite runs
+without any infrastructure and covers the reasoning layer. `make verify` runs
+against the real stack and covers the seams between components — where every
+module passes its own tests and the system is still broken. The bugs it caught
+include a container URL that resolved to the wrong host, an ARN format that
+silently dropped every S3 bucket, and stale nodes surviving a re-collection.
+None were visible to a unit test.
 
 ### Project layout
 
