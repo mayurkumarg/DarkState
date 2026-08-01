@@ -1,7 +1,6 @@
 import { createContext, useContext, useState, useEffect } from "react";
-import axios from "axios";
+import api from "./api";
 
-const BASE = process.env.REACT_APP_API_URL || "http://localhost:8000";
 const AuthContext = createContext(null);
 
 export function AuthProvider({ children }) {
@@ -12,14 +11,14 @@ export function AuthProvider({ children }) {
   // Restore session on mount
   useEffect(() => {
     if (!token) { setLoading(false); return; }
-    axios.get(`${BASE}/auth/me`, { headers: { Authorization: `Bearer ${token}` } })
+    api.get("/auth/me")
       .then(r => setUser(r.data))   // /auth/me now returns all aws_* fields
       .catch(() => { localStorage.removeItem("ds_token"); setToken(null); })
       .finally(() => setLoading(false));
   }, [token]);
 
   const login = async (email, password) => {
-    const r = await axios.post(`${BASE}/auth/login`, { email, password });
+    const r = await api.post("/auth/login", { email, password });
     localStorage.setItem("ds_token", r.data.token);
     setToken(r.data.token);
     setUser({ email: r.data.email, name: r.data.name, tenant_id: r.data.tenant_id, aws_configured: r.data.aws_configured });
@@ -27,7 +26,7 @@ export function AuthProvider({ children }) {
   };
 
   const signup = async (email, password, name) => {
-    const r = await axios.post(`${BASE}/auth/signup`, { email, password, name });
+    const r = await api.post("/auth/signup", { email, password, name });
     localStorage.setItem("ds_token", r.data.token);
     setToken(r.data.token);
     setUser({ email: r.data.email, name: r.data.name, tenant_id: r.data.tenant_id, aws_configured: false });
@@ -41,35 +40,27 @@ export function AuthProvider({ children }) {
   };
 
   const saveAWSCredentials = async (creds) => {
-    const r = await axios.post(`${BASE}/auth/aws-credentials`, creds, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const profile = await axios.get(`${BASE}/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    const r = await api.post("/auth/aws-credentials", creds);
+    const profile = await api.get("/auth/me");
     setUser(profile.data);
     return r.data;
   };
 
   const listConnections = async () => {
-    const r = await axios.get(`${BASE}/auth/aws-connections`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const r = await api.get("/auth/aws-connections");
     return r.data;
   };
 
   const activateConnection = async (connectionId) => {
-    const r = await axios.post(`${BASE}/auth/aws-connections/${connectionId}/activate`, {}, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const profile = await axios.get(`${BASE}/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    const r = await api.post(`/auth/aws-connections/${connectionId}/activate`);
+    const profile = await api.get("/auth/me");
     setUser(profile.data);
     return r.data;
   };
 
   const deleteConnection = async (connectionId) => {
-    const r = await axios.delete(`${BASE}/auth/aws-connections/${connectionId}`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
-    const profile = await axios.get(`${BASE}/auth/me`, { headers: { Authorization: `Bearer ${token}` } });
+    const r = await api.delete(`/auth/aws-connections/${connectionId}`);
+    const profile = await api.get("/auth/me");
     setUser(profile.data);
     return r.data;
   };

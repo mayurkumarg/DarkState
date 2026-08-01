@@ -191,43 +191,127 @@ _ENTERPRISE_DEMO = {
 }
 
 
-@router.post("/scenario/demo/load")
+@router.post("/scenario/demo/load", tags=["scenarios-demo"])
 def load_demo_scenario():
     """Load the built-in EnterpriseAttack demo scenario into Neo4j."""
-    result = builder.build_scenario(_ENTERPRISE_DEMO)
-    return result
-
-
-@router.post("/scenario/build")
-def build_scenario(data: ScenarioRequest):
-    result = builder.build_scenario(data.model_dump())
-    return result
-
-
-@router.get("/scenario/{scenario_name}")
-def get_scenario(scenario_name: str):
-    query_nodes = """
-    MATCH (s:Scenario {name:$scenario_name})-[:CONTAINS]->(n)
-    RETURN n.name AS name, labels(n) AS labels
-    """
-    query_rels = """
-    MATCH (s:Scenario {name:$scenario_name})-[:CONTAINS]->(a)-[r]->(b)
-    RETURN a.name AS from, type(r) AS rel, b.name AS to
-    """
     try:
+        logger = __import__("logging").getLogger(__name__)
+        logger.info("Loading EnterpriseAttack demo scenario")
+        result = builder.build_scenario(_ENTERPRISE_DEMO)
+        return result
+    except Exception as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.error(f"Error loading demo scenario: {e}")
+        return {"error": str(e)}, 500
+
+
+@router.post("/scenario/build", tags=["scenarios"])
+def build_scenario(data: ScenarioRequest):
+    """Build a new attack scenario from JSON definition."""
+    try:
+        from app.validation import validate_scenario_request
+        from app.database.neo4j_connection import Neo4jConnectionError
+        from fastapi import HTTPException
+        
+        logger = __import__("logging").getLogger(__name__)
+        
+        # Validate request
+        validated_data = validate_scenario_request(data.model_dump())
+        logger.info(f"Building scenario: {validated_data['scenario_name']}")
+        
+        result = builder.build_scenario(validated_data)
+        return result
+        
+    except __import__("app.validation", fromlist=["ValidationError"]).ValidationError as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.warning(f"Validation error in build_scenario: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Neo4jConnectionError as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.error(f"Neo4j error: {e}")
+        raise HTTPException(status_code=503, detail="Database connection failed")
+    except Exception as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.error(f"Error building scenario: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
+
+
+@router.get("/scenario/{scenario_name}", tags=["scenarios"])
+def get_scenario(scenario_name: str):
+    """Get all nodes and relationships in a scenario."""
+    try:
+        from app.validation import validate_scenario_name
+        from app.database.neo4j_connection import Neo4jConnectionError
+        from fastapi import HTTPException
+        
+        logger = __import__("logging").getLogger(__name__)
+        
+        # Validate input
+        scenario_name = validate_scenario_name(scenario_name)
+        logger.debug(f"Getting scenario: {scenario_name}")
+        
+        query_nodes = """
+        MATCH (s:Scenario {name:$scenario_name})-[:CONTAINS]->(n)
+        RETURN n.name AS name, labels(n) AS labels
+        """
+        query_rels = """
+        MATCH (s:Scenario {name:$scenario_name})-[:CONTAINS]->(a)-[r]->(b)
+        RETURN a.name AS from, type(r) AS rel, b.name AS to
+        """
+        
+        from app.database.neo4j_connection import neo4j_db
         nodes = neo4j_db.run_query(query_nodes, {"scenario_name": scenario_name})
         rels = neo4j_db.run_query(query_rels, {"scenario_name": scenario_name})
+        
+        logger.info(f"Retrieved scenario {scenario_name}: {len(nodes)} nodes, {len(rels)} relationships")
         return {"nodes": nodes, "relationships": rels}
+        
+    except __import__("app.validation", fromlist=["ValidationError"]).ValidationError as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.warning(f"Validation error in get_scenario: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Neo4jConnectionError as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.error(f"Neo4j error: {e}")
+        raise HTTPException(status_code=503, detail="Database connection failed")
     except Exception as e:
-        return {"error": str(e)}
+        logger = __import__("logging").getLogger(__name__)
+        logger.error(f"Error getting scenario: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
 
 
-@router.delete("/scenario/{scenario_name}")
+@router.delete("/scenario/{scenario_name}", tags=["scenarios"])
 def delete_scenario(scenario_name: str):
+    """Delete a scenario and all its nodes/relationships."""
     try:
+        from app.validation import validate_scenario_name
+        from app.database.neo4j_connection import Neo4jConnectionError
+        from fastapi import HTTPException
+        
+        logger = __import__("logging").getLogger(__name__)
+        
+        # Validate input
+        scenario_name = validate_scenario_name(scenario_name)
+        logger.info(f"Deleting scenario: {scenario_name}")
+        
+        from app.cache import invalidate_scenario
         builder.graph.delete_scenario_and_contents(scenario_name)
-        return {"status": "scenario deleted"}
+        invalidate_scenario(scenario_name)
+        
+        logger.info(f"Scenario deleted: {scenario_name}")
+        return {"status": "scenario deleted", "scenario_name": scenario_name}
+        
+    except __import__("app.validation", fromlist=["ValidationError"]).ValidationError as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.warning(f"Validation error in delete_scenario: {e}")
+        raise HTTPException(status_code=400, detail=str(e))
+    except Neo4jConnectionError as e:
+        logger = __import__("logging").getLogger(__name__)
+        logger.error(f"Neo4j error: {e}")
+        raise HTTPException(status_code=503, detail="Database connection failed")
     except Exception as e:
-        return {"error": str(e)}
+        logger = __import__("logging").getLogger(__name__)
+        logger.error(f"Error deleting scenario: {e}")
+        raise HTTPException(status_code=500, detail="Internal server error")
 
 

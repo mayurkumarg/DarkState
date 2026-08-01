@@ -137,8 +137,9 @@ function buildElements(graphData) {
     else if (labels.includes("Resource")) type = "Resource";
     else if (labels.includes("Role")) type = "Role";
 
-    const isAdminNode = rawId === "AdminRole" ||
-      rawId.toLowerCase().includes("admin") && labels.includes("Role");
+    const isAdminNode =
+      rawId === "AdminRole" ||
+      (rawId.toLowerCase().includes("admin") && labels.includes("Role"));
 
     elements.push({
       group: "nodes",
@@ -184,11 +185,14 @@ function buildElements(graphData) {
 
 function applyCutFilter(elements, cutEdges) {
   if (!cutEdges?.length) return elements;
-  const cutSet = new Set(cutEdges.map(c => `${c.from}||${c.to}||${c.type}`));
-  return elements.filter(el => {
-    if (el.group !== "edges") return true;
+  const cutSet = new Set(cutEdges.map(c => `${sanitizeId(c.from)}||${sanitizeId(c.to)}||${c.type}`));
+  return elements.map(el => {
+    if (el.group !== "edges") return el;
     const key = `${el.data.source}||${el.data.target}||${el.data.type}`;
-    return !cutSet.has(key);
+    if (cutSet.has(key)) {
+      return { ...el, data: { ...el.data, removed: "1" } };
+    }
+    return el;
   });
 }
 

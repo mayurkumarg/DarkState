@@ -1,11 +1,8 @@
 import { useState } from "react";
-import { deleteScenario, collectCloud } from "../api";
+import { buildScenario, deleteScenario, collectCloud, loadDemoScenario } from "../api";
 import { useScenario } from "../ScenarioContext";
 import { useAuth } from "../AuthContext";
-import axios from "axios";
 import { useNavigate } from "react-router-dom";
-
-const BASE = process.env.REACT_APP_API_URL || "http://localhost:8000";
 
 
 
@@ -43,7 +40,7 @@ export default function Dashboard() {
     setLoadingDemo(true);
     setMsg(null);
     try {
-      await axios.post(`${BASE}/scenario/demo/load`);
+      await loadDemoScenario();
       setMsg({ type: "ok", text: "EnterpriseAttack demo loaded — 100 nodes, 11 attack paths." });
       reload();
       setSelected("EnterpriseAttack");
@@ -79,7 +76,7 @@ export default function Dashboard() {
     setBuilding(true);
     setMsg(null);
     try {
-      await axios.post(`${BASE}/scenario/build`, {
+      await buildScenario({
         scenario_name: name,
         nodes: parsed.nodes,
         relationships: parsed.relationships,

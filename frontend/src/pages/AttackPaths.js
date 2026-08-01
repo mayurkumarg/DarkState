@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState } from "react";
 import { getAttackPaths } from "../api";
 import { useScenario } from "../ScenarioContext";
 

@@ -13,8 +13,9 @@ api.interceptors.request.use((config) => {
 
 // Scenarios
 export const getScenarios = () => api.get("/scenarios");
-export const buildScenario = (scenario_name) =>
-  api.post("/scenario/build", { name: scenario_name });
+export const loadDemoScenario = () => api.post("/scenario/demo/load");
+export const buildScenario = (scenario) =>
+  api.post("/scenario/build", scenario);
 export const deleteScenario = (scenario_name) =>
   api.delete(`/scenario/${encodeURIComponent(scenario_name)}`);
 export const getScenarioDetail = (scenario_name) =>
@@ -36,18 +37,18 @@ export const getAttackPaths = (username, scenario_name, target_node, page = 1, p
   if (target_node)   params.set("target_node", target_node);
   params.set("page",      page);
   params.set("page_size", page_size);
-  return api.get(`/attack-path/${encodeURIComponent(username)}?${params.toString()}`);
+  return api.get(`/api/analysis/attack-path/${encodeURIComponent(username)}?${params.toString()}`);
 };
 
 export const getBlastRadius = (username, scenario_name) => {
   const q = scenario_name ? `?scenario_name=${encodeURIComponent(scenario_name)}` : "";
-  return api.get(`/blast-radius/${encodeURIComponent(username)}${q}`);
+  return api.get(`/api/analysis/blast-radius/${encodeURIComponent(username)}${q}`);
 };
 
 export const getMinCut = (target = "AdminRole", scenario_name) => {
   let q = `?target=${encodeURIComponent(target)}`;
   if (scenario_name) q += `&scenario_name=${encodeURIComponent(scenario_name)}`;
-  return api.get(`/minimum-cut${q}`);
+  return api.get(`/api/analysis/minimum-cut${q}`);
 };
 
 // Policy parser
@@ -56,21 +57,23 @@ export const parsePolicy = (policy_document, permission_boundary = null, scp = n
 
 // Graph
 export const getGraphData = (scenario_name) =>
-  api.get(`/graph${scenario_name ? `?scenario_name=${encodeURIComponent(scenario_name)}` : ""}`);
+  api.get(`/api/graph/${scenario_name ? `?scenario_name=${encodeURIComponent(scenario_name)}` : ""}`);
 
 // Advanced analysis — three novelties
 export const getTrustLoops = (scenario_name) => {
   const q = scenario_name ? `?scenario_name=${encodeURIComponent(scenario_name)}` : "";
-  return api.get(`/trust-loops${q}`);
+  return api.get(`/api/analysis/trust-loops${q}`);
 };
 
 export const getShadowAdmins = (scenario_name) => {
   const q = scenario_name ? `?scenario_name=${encodeURIComponent(scenario_name)}` : "";
-  return api.get(`/shadow-admins${q}`);
+  return api.get(`/api/analysis/shadow-admins${q}`);
 };
 
 export const getParetoRemediation = (target = "AdminRole", scenario_name) => {
   let q = `?target=${encodeURIComponent(target)}`;
   if (scenario_name) q += `&scenario_name=${encodeURIComponent(scenario_name)}`;
-  return api.get(`/pareto-remediation${q}`);
+  return api.get(`/api/analysis/pareto-remediation${q}`);
 };
+
+export default api;
