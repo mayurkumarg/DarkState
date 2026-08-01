@@ -17,7 +17,7 @@ from app.api.deps import CurrentUser
 from app.core.cache import invalidate_scenario
 from app.core.config import settings
 from app.core.validation import validate_scenario_name
-from app.services import user_service
+from app.services import audit_service, user_service
 from app.services.cloud_collector import CloudCollector
 
 logger = logging.getLogger("darkstate.api.cloud")
@@ -116,5 +116,18 @@ def collect(
 
     result = collector.collect_and_build(scenario)
     invalidate_scenario(scenario)
+
+    audit_service.record(
+        audit_service.Event.COLLECTION_RUN,
+        tenant_id=user["tenant_id"],
+        user_id=user["user_id"],
+        detail={
+            "scenario": scenario,
+            "source": result["source"],
+            "users": result["users"],
+            "roles": result["roles"],
+            "account_id": (credentials or {}).get("aws_account_id", ""),
+        },
+    )
 
     return {"status": "collected", **result}

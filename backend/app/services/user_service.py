@@ -13,6 +13,7 @@ from datetime import UTC, datetime
 
 from pymongo.errors import DuplicateKeyError, PyMongoError, ServerSelectionTimeoutError
 
+from app.core.config import settings
 from app.core.errors import AuthError, ConflictError, NotFoundError, UserStoreError
 from app.core.security import (
     create_access_token,
@@ -24,6 +25,7 @@ from app.core.security import (
 )
 from app.core.validation import validate_email, validate_password
 from app.db.mongo import get_users_collection
+from app.services import audit_service
 
 logger = logging.getLogger("darkstate.services.user")
 
@@ -81,12 +83,62 @@ def register(email: str, password: str, name: str = "") -> dict:
 def authenticate(email: str, password: str) -> dict:
     """Verify credentials and return an access token."""
     email = validate_email(email)
+
+    locked, remaining = audit_service.lockout_state(email)
+    if locked:
+        audit_service.record(
+            audit_service.Event.LOGIN_FAILURE,
+            actor=email,
+            outcome="locked",
+            detail={"reason": "account temporarily locked"},
+        )
+        raise AuthError(
+            f"Too many failed sign-in attempts. Try again in {max(1, remaining // 60)} minute(s)."
+        )
+
     user = _users().find_one({"email": email})
 
     # Same message either way — distinguishing them tells an attacker which
     # email addresses are registered.
     if not user or not verify_password(password, user.get("password_hash", "")):
+        failures = audit_service.record_failed_login(email)
+
+        # Attribute the attempt to the account it targeted when that account
+        # exists, so its owner can see attempts against it — which is most of
+        # the reason to keep an audit trail at all. The API response stays
+        # identical either way, so this leaks nothing: only that tenant can read
+        # their own log.
+        tenant_id = user["tenant_id"] if user else ""
+        user_id = str(user["_id"]) if user else ""
+
+        audit_service.record(
+            audit_service.Event.LOGIN_FAILURE,
+            tenant_id=tenant_id,
+            user_id=user_id,
+            actor=email,
+            outcome="failure",
+            detail={"consecutive_failures": failures},
+        )
+
+        if failures >= settings.lockout_threshold:
+            audit_service.record(
+                audit_service.Event.ACCOUNT_LOCKED,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                actor=email,
+                outcome="locked",
+                detail={"minutes": settings.lockout_minutes},
+            )
+
         raise AuthError("Invalid email or password")
+
+    audit_service.clear_failed_logins(email)
+    audit_service.record(
+        audit_service.Event.LOGIN_SUCCESS,
+        tenant_id=user["tenant_id"],
+        user_id=str(user["_id"]),
+        actor=email,
+    )
 
     logger.info("Login successful for %s", email)
     return {

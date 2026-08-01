@@ -73,6 +73,14 @@ class Settings(BaseSettings):
     #: Everything else under /api.
     rate_limit_default: int = Field(default=240, ge=1)
 
+    # ── Audit and lockout ─────────────────────────────────────────────────────
+    audit_retention_days: int = Field(default=90, ge=1)
+    #: Rate limiting slows brute force; lockout stops a slow campaign that stays
+    #: under the limit on every individual connection.
+    lockout_enabled: bool = True
+    lockout_threshold: int = Field(default=8, ge=3)
+    lockout_minutes: int = Field(default=15, ge=1)
+
     # ── Analysis tuning ───────────────────────────────────────────────────────
     max_path_depth: int = Field(default=8, ge=1, le=32)
     max_graph_nodes: int = Field(default=10_000, ge=1)

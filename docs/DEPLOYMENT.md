@@ -221,13 +221,28 @@ step before the first schema change that is not.
 
 ## Known gaps before production
 
-Honest list — none of these block a pilot, all of them matter eventually.
+Honest list. None block a pilot; all matter eventually.
+
+### Closed
+
+| Was | Now |
+|---|---|
+| No audit log persistence | Security events are written to MongoDB with a TTL index and exposed at `GET /api/auth/audit`. Failed sign-ins are attributed to the account they targeted, so an owner can see attempts against it. |
+| No account lockout | An account locks for 15 minutes after 8 consecutive failures, on a rolling window. Rate limiting slows a brute force; lockout stops a slow campaign that stays under the limit on every connection. |
+
+### Still open
 
 | Gap | Impact | Suggested fix |
 |---|---|---|
-| No refresh tokens | Users are signed out after 24 hours | Add a refresh endpoint with rotation |
-| No RBAC | Every user has the same rights within their tenant | Add roles: viewer, analyst, admin |
-| No audit log persistence | Actions are logged to stdout only | Write security-relevant events to MongoDB |
-| No account lockout | Rate limiting slows brute force but does not stop it | Lock after N failures, with backoff |
-| No database migrations | Schema changes need manual handling | Add a migration runner |
+| No refresh tokens | Users are signed out after 24 hours | Add a refresh endpoint with rotation and a short-lived access token |
+| No RBAC | Every user has the same rights within their tenant | Add viewer / analyst / admin roles, enforced in `api/deps.py` |
+| No database migrations | Schema changes need manual handling | Add a migration runner before the first non-additive change |
 | Scans are synchronous | A very large account may exceed the HTTP timeout | Move collection to a background job with polling |
+| Single-tenant graph isolation | Scenarios are namespaced but share one Neo4j database | Use per-tenant databases if hosting untrusted tenants together |
+
+**On RBAC and refresh tokens.** Both are real work rather than an afternoon:
+RBAC needs a role model, enforcement at every route, and a UI for managing it;
+refresh tokens need rotation, revocation, and reuse detection to be worth having
+at all. A half-implemented version of either is worse than none, because it
+implies a guarantee it does not provide. They are the right first task for the
+phase after deployment, not something to rush in before it.

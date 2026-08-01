@@ -8,6 +8,7 @@ from app.api.deps import CurrentUser, ScenarioName
 from app.core.cache import invalidate_all
 from app.graph.builder import graph_builder
 from app.graph.repository import get_visualisation_graph, graph_stats
+from app.services import audit_service
 
 router = APIRouter(prefix="/graph", tags=["graph"])
 
@@ -41,4 +42,12 @@ def clear_graph(user: CurrentUser) -> dict:
     """
     remaining = graph_builder.clear_all()
     invalidate_all()
+
+    audit_service.record(
+        audit_service.Event.GRAPH_CLEARED,
+        tenant_id=user["tenant_id"],
+        user_id=user["user_id"],
+        detail={"remaining_nodes": remaining},
+    )
+
     return {"status": "cleared", "remaining_nodes": remaining}
