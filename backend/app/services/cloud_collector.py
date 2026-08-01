@@ -1,480 +1,517 @@
+"""
+IAM collection: read an account's identities and policies, build the graph.
+
+Works identically against LocalStack and real AWS — only the boto3 client
+construction differs, so the reasoning layer never learns which it is talking
+to. LocalStack is the Phase 1 default.
+
+Pipeline
+    1. List users, roles, and their trust documents (paginated).
+    2. Fetch every attached, inline, and group-inherited policy in parallel.
+    3. Derive CAN_ASSUME edges from trust policies.
+    4. Derive CAN_ESCALATE edges by running each policy through the parser.
+    5. Derive HAS_ACCESS edges and Resource nodes from policy resource ARNs.
+    6. Write the result to Neo4j in bulk.
+
+Reads are parallel because they are IO-bound on the AWS API; writes are
+collected and flushed in batches at the end, which turned scenario ingestion
+from one round trip per edge into a handful of round trips overall.
+"""
+
 import json
+import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from typing import Optional
+
 import boto3
 from botocore.config import Config
-from concurrent.futures import ThreadPoolExecutor, as_completed
-from app.graph.graph_builder import GraphBuilder
-from app.parsers.policy_parser import parse_policy, extract_resource_names
+from botocore.exceptions import BotoCoreError, ClientError
+
+from app.core.config import settings
+from app.core.errors import CloudProviderError
+from app.graph.builder import graph_builder
+from app.graph.model import NodeType
 from app.parsers.escalation_registry import get_method
-from app.config import USE_REAL_AWS, LOCALSTACK_URL, AWS_REGION
+from app.parsers.policy_parser import extract_resource_names, parse_policy
+
+logger = logging.getLogger("darkstate.services.cloud")
+
+POLICY_FETCH_WORKERS = 10
+
+#: Role-name keywords that mark a plausible target when a policy grants
+#: iam:PassRole on "*" and we cannot resolve a specific role from the ARN.
+_HIGH_PRIVILEGE_HINTS = ("admin", "root", "power", "superadmin", "fullaccess")
 
 
 class CloudCollector:
+    """Collects IAM state from LocalStack or AWS and builds the attack graph."""
 
-    def __init__(self, use_real_aws: bool = None, aws_access_key_id: str = None,
-                 aws_secret_access_key: str = None, aws_region: str = None,
-                 aws_role_arn: str = None):
-        # Allow per-instance override; fall back to config default
-        real = USE_REAL_AWS if use_real_aws is None else use_real_aws
-        region = aws_region or AWS_REGION
+    def __init__(
+        self,
+        use_real_aws: Optional[bool] = None,
+        aws_access_key_id: Optional[str] = None,
+        aws_secret_access_key: Optional[str] = None,
+        aws_region: Optional[str] = None,
+        aws_role_arn: Optional[str] = None,
+    ):
+        self.use_real_aws = settings.use_real_aws if use_real_aws is None else use_real_aws
+        self.region = aws_region or settings.aws_default_region
+        self.iam = self._build_client(aws_access_key_id, aws_secret_access_key, aws_role_arn)
 
-        if real:
-            if aws_role_arn:
-                # Cross-account role assumption via STS
-                sts_kwargs = dict(
-                    region_name=region,
-                    config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2}),
-                )
-                if aws_access_key_id and aws_secret_access_key:
-                    sts_kwargs["aws_access_key_id"] = aws_access_key_id
-                    sts_kwargs["aws_secret_access_key"] = aws_secret_access_key
-                sts = boto3.client("sts", **sts_kwargs)
-                assumed = sts.assume_role(
-                    RoleArn=aws_role_arn,
-                    RoleSessionName="DarkStateScan",
-                    DurationSeconds=3600,
-                )
-                creds = assumed["Credentials"]
-                self.iam = boto3.client(
-                    "iam",
-                    aws_access_key_id=creds["AccessKeyId"],
-                    aws_secret_access_key=creds["SecretAccessKey"],
-                    aws_session_token=creds["SessionToken"],
-                    region_name=region,
-                    config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2}),
-                )
-            elif aws_access_key_id and aws_secret_access_key:
-                # Explicit per-tenant credentials
-                self.iam = boto3.client(
-                    "iam",
-                    aws_access_key_id=aws_access_key_id,
-                    aws_secret_access_key=aws_secret_access_key,
-                    region_name=region,
-                    config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2}),
-                )
-            else:
-                # Real AWS — boto3 picks up credentials from environment variables
-                # (AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY) or ~/.aws/credentials.
-                # Never hardcode keys here.
-                self.iam = boto3.client(
-                    "iam",
-                    region_name=region,
-                    config=Config(connect_timeout=5, read_timeout=10, retries={"max_attempts": 2})
-                )
-        else:
-            # LocalStack — fixed test credentials, local endpoint
-            self.iam = boto3.client(
+    # ── Client construction ───────────────────────────────────────────────────
+
+    def _build_client(self, key_id: Optional[str], secret: Optional[str], role_arn: Optional[str]):
+        if not self.use_real_aws:
+            # LocalStack accepts any credentials; short timeouts keep a stopped
+            # container from hanging a request.
+            return boto3.client(
                 "iam",
-                endpoint_url=LOCALSTACK_URL,
+                endpoint_url=settings.localstack_url,
                 aws_access_key_id="test",
                 aws_secret_access_key="test",
-                region_name=AWS_REGION,
-                config=Config(connect_timeout=2, read_timeout=2, retries={"max_attempts": 0})
+                region_name=self.region,
+                config=Config(connect_timeout=3, read_timeout=5, retries={"max_attempts": 1}),
             )
-        self.graph = GraphBuilder()
 
-    # ── Node collection (paginated) ────────────────────────────────────────────
+        client_config = Config(
+            connect_timeout=5, read_timeout=15, retries={"max_attempts": 3, "mode": "standard"}
+        )
 
-    def list_users(self, scenario_name=None):
-        """Paginated list of all IAM users."""
-        users = []
-        paginator = self.iam.get_paginator("list_users")
-        for page in paginator.paginate():
-            for user in page.get("Users", []):
-                name = user["UserName"]
-                users.append(name)
-                self.graph.create_user_node(name, scenario_name)
-        return users
+        if role_arn:
+            return self._assume_role_client(key_id, secret, role_arn, client_config)
 
-    def list_roles(self, scenario_name=None):
+        kwargs = {"region_name": self.region, "config": client_config}
+        if key_id and secret:
+            kwargs.update(aws_access_key_id=key_id, aws_secret_access_key=secret)
+        # Otherwise boto3 resolves credentials from the environment or instance
+        # role — never hardcode them here.
+        return boto3.client("iam", **kwargs)
+
+    def _assume_role_client(self, key_id, secret, role_arn, client_config):
+        """Build an IAM client using credentials from a cross-account role."""
+        sts_kwargs = {"region_name": self.region, "config": client_config}
+        if key_id and secret:
+            sts_kwargs.update(aws_access_key_id=key_id, aws_secret_access_key=secret)
+
+        try:
+            assumed = boto3.client("sts", **sts_kwargs).assume_role(
+                RoleArn=role_arn, RoleSessionName="DarkStateScan", DurationSeconds=3600
+            )
+        except (ClientError, BotoCoreError) as exc:
+            raise CloudProviderError(f"Could not assume {role_arn}: {exc}") from exc
+
+        credentials = assumed["Credentials"]
+        return boto3.client(
+            "iam",
+            aws_access_key_id=credentials["AccessKeyId"],
+            aws_secret_access_key=credentials["SecretAccessKey"],
+            aws_session_token=credentials["SessionToken"],
+            region_name=self.region,
+            config=client_config,
+        )
+
+    # ── Connectivity ──────────────────────────────────────────────────────────
+
+    def check_connection(self) -> dict:
+        """Verify the IAM endpoint answers, for the health endpoint and setup UI."""
+        try:
+            self.iam.list_users(MaxItems=1)
+            return {
+                "reachable": True,
+                "mode": "aws" if self.use_real_aws else "localstack",
+                "endpoint": None if self.use_real_aws else settings.localstack_url,
+            }
+        except (ClientError, BotoCoreError) as exc:
+            return {
+                "reachable": False,
+                "mode": "aws" if self.use_real_aws else "localstack",
+                "endpoint": None if self.use_real_aws else settings.localstack_url,
+                "error": str(exc),
+            }
+
+    # ── Discovery ─────────────────────────────────────────────────────────────
+
+    def list_users(self) -> list[str]:
+        """Every IAM user name, following pagination."""
+        try:
+            return [
+                user["UserName"]
+                for page in self.iam.get_paginator("list_users").paginate()
+                for user in page.get("Users", [])
+            ]
+        except (ClientError, BotoCoreError) as exc:
+            raise CloudProviderError(f"Could not list IAM users: {exc}") from exc
+
+    def list_roles(self) -> list[tuple[str, dict]]:
         """
-        Paginated list of all IAM roles.
-        Returns list of (role_name, trust_doc) tuples — the trust doc comes
-        free from list_roles so we don't need a separate get_role() call later.
+        Every IAM role with its trust document.
+
+        list_roles already returns AssumeRolePolicyDocument, so no follow-up
+        get_role call is needed — that alone removes one API call per role.
         """
         roles = []
-        paginator = self.iam.get_paginator("list_roles")
-        for page in paginator.paginate():
-            for role in page.get("Roles", []):
-                name      = role["RoleName"]
-                trust_doc = role.get("AssumeRolePolicyDocument", {})
-                if isinstance(trust_doc, str):
-                    try:
-                        trust_doc = json.loads(trust_doc)
-                    except Exception:
-                        trust_doc = {}
-                roles.append((name, trust_doc))
-                self.graph.create_role_node(name, scenario_name)
+        try:
+            for page in self.iam.get_paginator("list_roles").paginate():
+                for role in page.get("Roles", []):
+                    roles.append((role["RoleName"], _as_document(role.get("AssumeRolePolicyDocument"))))
+        except (ClientError, BotoCoreError) as exc:
+            raise CloudProviderError(f"Could not list IAM roles: {exc}") from exc
+
         return roles
 
-    # ── Trust policy → CAN_ASSUME edges ───────────────────────────────────────
+    # ── Full pipeline ─────────────────────────────────────────────────────────
 
-    def collect_trust_policies(self, roles: list, scenario_name=None, user_names: list = None):
-        """
-        Parse trust policy from each (role_name, trust_doc) tuple — no extra
-        get_role() API calls needed since list_roles() already returns the doc.
-        """
-        edges = []
-        role_names = [r[0] for r in roles]
-        all_known  = set(role_names) | set(user_names or [])
+    def collect_and_build(self, scenario_name: str) -> dict:
+        """Collect the account's IAM state and write it into the graph."""
+        logger.info(
+            "Collecting IAM state into scenario '%s' (%s)",
+            scenario_name,
+            "aws" if self.use_real_aws else "localstack",
+        )
 
-        for role_name, trust_doc in roles:
-            for stmt in trust_doc.get("Statement", []):
-                if stmt.get("Effect") != "Allow":
-                    continue
-                action = stmt.get("Action", "")
-                if isinstance(action, list):
-                    action = " ".join(action)
-                if "sts:assumerole" not in action.lower():
-                    continue
+        users = self.list_users()
+        roles = self.list_roles()
+        role_names = [name for name, _ in roles]
+        principals = set(users) | set(role_names)
 
-                for p in _flatten_principal(stmt.get("Principal", {})):
-                    source = _extract_name_from_arn(p)
-                    if source and source in all_known:
-                        self.graph.create_relationship(source, role_name, scenario_name)
-                        edges.append((source, role_name))
+        if not principals:
+            raise CloudProviderError(
+                "The IAM endpoint returned no users or roles. "
+                "For LocalStack, seed it first with: python scripts/seed_localstack.py"
+            )
 
-        return edges
+        policies = self._fetch_all_policies(users, role_names)
 
-    # ── Role policies → CAN_ESCALATE + HAS_ACCESS edges (parallel) ────────────
+        assume_edges = self._trust_edges(roles, principals)
+        escalation_edges, access_edges, resources, permissions = self._policy_edges(
+            policies, principals, role_names
+        )
 
-    def collect_policies(self, roles: list, user_names: list, scenario_name=None):
-        """
-        Fetch all policies for every principal in parallel using a thread pool,
-        then process escalation + access edges sequentially (Neo4j writes must
-        be single-threaded to avoid driver conflicts).
-        """
-        role_names           = [r[0] for r in roles]
-        all_known_principals = set(role_names) | set(user_names)
-        summary              = {"escalation_edges": [], "access_edges": []}
+        # ── Write ─────────────────────────────────────────────────────────────
+        graph_builder.create_scenario(scenario_name)
 
-        # ── Step 1: fetch all policy docs in parallel ──────────────────────────
-        principal_docs = {}  # principal → list[policy_doc]
+        nodes = [
+            {"name": name, "type": NodeType.USER, "permissions": sorted(permissions.get(name, ()))}
+            for name in users
+        ]
+        nodes += [
+            {"name": name, "type": NodeType.ROLE, "permissions": sorted(permissions.get(name, ()))}
+            for name in role_names
+        ]
+        nodes += [
+            {"name": name, "type": NodeType.RESOURCE, "resource_type": resource_type}
+            for name, resource_type in resources.items()
+        ]
 
-        def fetch(principal):
-            if principal in role_names:
-                return principal, self._get_all_policies_for_role(principal)
-            return principal, self._get_all_policies_for_user(principal)
+        graph_builder.upsert_nodes(nodes, scenario_name)
+        graph_builder.create_assume_edges(assume_edges, scenario_name)
+        graph_builder.create_escalation_edges(escalation_edges, scenario_name)
+        graph_builder.create_access_edges(access_edges, scenario_name)
 
-        with ThreadPoolExecutor(max_workers=10) as pool:
-            futures = {pool.submit(fetch, p): p for p in all_known_principals}
-            for future in as_completed(futures):
-                try:
-                    principal, docs = future.result()
-                    principal_docs[principal] = docs
-                except Exception:
-                    principal_docs[futures[future]] = []
-
-        # ── Step 2: process docs and write to Neo4j (sequential) ──────────────
-        for principal, policy_docs in principal_docs.items():
-            principal_permissions = set()
-
-            for policy_doc in policy_docs:
-                result = parse_policy(policy_doc)
-                for stmt in policy_doc.get("Statement", []):
-                    if stmt.get("Effect") != "Allow":
-                        continue
-                    actions = stmt.get("Action", [])
-                    if isinstance(actions, str):
-                        actions = [actions]
-                    principal_permissions.update(a.lower() for a in actions)
-
-                # CAN_ESCALATE edges
-                for method in result.get("escalation_methods", []):
-                    method_id = method["method_id"]
-                    meta      = get_method(method_id)
-                    if not meta:
-                        continue
-                    for target in self._resolve_escalation_targets(principal, method, all_known_principals):
-                        self.graph.create_escalation_edge(
-                            source=principal, target=target,
-                            method_id=method_id,
-                            method_name=meta.get("name", method["name"]),
-                            permissions=meta.get("permissions", method.get("permissions_found", [])),
-                            severity=method["severity"],
-                            effort_score=meta.get("effort_score", 3),
-                            scenario_name=scenario_name,
-                        )
-                        summary["escalation_edges"].append({
-                            "from": principal, "to": target,
-                            "method_id": method_id, "method_name": meta.get("name"),
-                        })
-
-                # HAS_ACCESS edges
-                for arn in extract_resource_names(policy_doc):
-                    resource_name = _extract_name_from_arn(arn) or arn
-                    resource_type = _infer_resource_type(arn)
-                    self.graph.create_resource_node(resource_name, resource_type, scenario_name)
-                    if scenario_name:
-                        self.graph.link_to_scenario(scenario_name, resource_name)
-                    self.graph.create_access_relationship(principal, resource_name, scenario_name)
-                    summary["access_edges"].append({"from": principal, "to": resource_name})
-
-            if principal_permissions:
-                if principal in role_names:
-                    self.graph.create_role_node(principal, scenario_name,
-                                                allowed_permissions=list(principal_permissions))
-                else:
-                    self.graph.create_user_node(principal, scenario_name,
-                                                allowed_permissions=list(principal_permissions))
-
-        return summary
-
-    # ── Full pipeline ──────────────────────────────────────────────────────────
-
-    def collect_and_build(self, scenario_name=None):
-        """
-        Full IAM collection pipeline:
-          1. List all users  → User nodes
-          2. List all roles  → Role nodes
-          3. Parse trust policies → CAN_ASSUME edges
-          4. Parse role policies  → CAN_ESCALATE edges + HAS_ACCESS edges + Resource nodes
-
-        Returns a summary of everything built.
-        """
-        if scenario_name:
-            self.graph.create_scenario_node(scenario_name)
-
-        users = self.list_users(scenario_name)
-        roles = self.list_roles(scenario_name)   # list of (name, trust_doc) tuples
-        role_names = [r[0] for r in roles]
-
-        if scenario_name:
-            for name in users + role_names:
-                self.graph.link_to_scenario(scenario_name, name)
-
-        assume_edges  = self.collect_trust_policies(roles, scenario_name, user_names=users)
-        policy_result = self.collect_policies(roles, users, scenario_name)
-
-        return {
-            "users":             len(users),
-            "roles":             len(role_names),
-            "can_assume_edges":  len(assume_edges),
-            "can_escalate_edges": len(policy_result["escalation_edges"]),
-            "has_access_edges":  len(policy_result["access_edges"]),
-            "escalation_details": policy_result["escalation_edges"],
+        summary = {
+            "scenario_name": scenario_name,
+            "source": "aws" if self.use_real_aws else "localstack",
+            "users": len(users),
+            "roles": len(role_names),
+            "resources": len(resources),
+            "can_assume_edges": len(assume_edges),
+            "can_escalate_edges": len(escalation_edges),
+            "has_access_edges": len(access_edges),
+            "escalation_details": escalation_edges[:50],
         }
 
-    # ── Internals ──────────────────────────────────────────────────────────────
+        logger.info("Collection complete: %s", {k: v for k, v in summary.items() if k != "escalation_details"})
+        return summary
 
-    def _get_all_policies_for_role(self, role_name: str) -> list:
+    # ── Trust policies -> CAN_ASSUME ──────────────────────────────────────────
+
+    def _trust_edges(self, roles: list[tuple[str, dict]], principals: set[str]) -> list[tuple[str, str]]:
+        """Derive who can assume each role from its trust policy."""
+        edges = []
+
+        for role_name, trust_document in roles:
+            for statement in _statements(trust_document):
+                if statement.get("Effect") != "Allow":
+                    continue
+
+                actions = _as_list(statement.get("Action"))
+                if not any("sts:assumerole" in action.lower() for action in actions):
+                    continue
+
+                for principal_arn in _flatten_principal(statement.get("Principal")):
+                    source = _name_from_arn(principal_arn)
+                    # Only wire up principals that exist in this account; an ARN
+                    # pointing elsewhere is a cross-account grant we cannot resolve.
+                    if source and source in principals and source != role_name:
+                        edges.append((source, role_name))
+
+        return sorted(set(edges))
+
+    # ── Policies -> CAN_ESCALATE / HAS_ACCESS ─────────────────────────────────
+
+    def _fetch_all_policies(self, users: list[str], roles: list[str]) -> dict[str, list[dict]]:
+        """Fetch every principal's policy documents in parallel."""
+        results: dict[str, list[dict]] = {}
+        role_set = set(roles)
+
+        def fetch(principal: str) -> tuple[str, list[dict]]:
+            if principal in role_set:
+                return principal, self._role_policies(principal)
+            return principal, self._user_policies(principal)
+
+        with ThreadPoolExecutor(max_workers=POLICY_FETCH_WORKERS) as pool:
+            futures = {pool.submit(fetch, name): name for name in set(users) | role_set}
+            for future in as_completed(futures):
+                principal = futures[future]
+                try:
+                    principal, documents = future.result()
+                    results[principal] = documents
+                except Exception as exc:
+                    # One unreadable principal must not abort the whole scan;
+                    # it is reported and the rest of the account still gets built.
+                    logger.warning("Could not read policies for %s: %s", principal, exc)
+                    results[principal] = []
+
+        return results
+
+    def _policy_edges(
+        self,
+        policies: dict[str, list[dict]],
+        principals: set[str],
+        role_names: list[str],
+    ):
+        """Turn policy documents into escalation edges, access edges, and resources."""
+        escalation_edges: list[dict] = []
+        access_edges: set[tuple[str, str]] = set()
+        resources: dict[str, str] = {}
+        permissions: dict[str, set[str]] = {}
+
+        for principal, documents in policies.items():
+            granted: set[str] = set()
+
+            for document in documents:
+                for statement in _statements(document):
+                    if statement.get("Effect") == "Allow":
+                        granted.update(action.lower() for action in _as_list(statement.get("Action")))
+
+                analysis = parse_policy(document)
+
+                for method in analysis.get("escalation_methods", []):
+                    meta = get_method(method["method_id"])
+                    if not meta:
+                        continue
+
+                    for target in self._escalation_targets(principal, method, set(role_names)):
+                        escalation_edges.append(
+                            {
+                                "from": principal,
+                                "to": target,
+                                "method_id": method["method_id"],
+                                "method_name": meta["name"],
+                                "permissions": meta["permissions"],
+                                "severity": method.get("severity", meta["severity"]),
+                                "effort_score": meta["effort_score"],
+                            }
+                        )
+
+                for arn in extract_resource_names(document):
+                    name = _name_from_arn(arn)
+                    if not name or name in principals:
+                        continue
+                    resources[name] = _resource_type(arn)
+                    access_edges.add((principal, name))
+
+            if granted:
+                permissions[principal] = granted
+
+        # Deduplicate escalation edges on (source, target, method)
+        seen = set()
+        unique_edges = []
+        for edge in escalation_edges:
+            key = (edge["from"], edge["to"], edge["method_id"])
+            if key not in seen:
+                seen.add(key)
+                unique_edges.append(edge)
+
+        return unique_edges, sorted(access_edges), resources, permissions
+
+    def _escalation_targets(self, principal: str, method: dict, role_names: set[str]) -> list[str]:
         """
-        Return a list of policy documents (dicts) for a role —
-        both inline policies and attached managed policies.
+        Resolve which role a detected escalation actually leads to.
+
+        With iam:PassRole the target is named in the resource ARN. On a wildcard
+        resource, or for techniques that grant admin outright (CreatePolicyVersion,
+        AttachRolePolicy), the attacker ends up at whichever privileged roles the
+        account has — so those are the targets.
         """
-        docs = []
+        found = method.get("permissions_found", [])
+        targets: list[str] = []
 
-        # Inline policies
-        try:
-            inline = self.iam.list_role_policies(RoleName=role_name)
-            for policy_name in inline.get("PolicyNames", []):
-                resp = self.iam.get_role_policy(RoleName=role_name, PolicyName=policy_name)
-                doc  = resp.get("PolicyDocument", {})
-                if isinstance(doc, str):
-                    doc = json.loads(doc)
-                docs.append(doc)
-        except Exception:
-            pass
-
-        # Attached managed policies
-        try:
-            attached = self.iam.list_attached_role_policies(RoleName=role_name)
-            for p in attached.get("AttachedPolicies", []):
-                arn     = p["PolicyArn"]
-                policy  = self.iam.get_policy(PolicyArn=arn)
-                version = policy["Policy"]["DefaultVersionId"]
-                pv      = self.iam.get_policy_version(PolicyArn=arn, VersionId=version)
-                doc     = pv["PolicyVersion"].get("Document", {})
-                if isinstance(doc, str):
-                    doc = json.loads(doc)
-                docs.append(doc)
-        except Exception:
-            pass
-
-        return docs
-
-    def _get_all_policies_for_user(self, user_name: str) -> list:
-        """
-        Return a list of policy documents (dicts) for a user —
-        inline policies + attached managed policies + all group policies.
-
-        Group policies are the most commonly missed permission source in real
-        AWS accounts. Without them, effective permissions are underestimated.
-        """
-        docs = []
-
-        # Inline policies
-        try:
-            inline = self.iam.list_user_policies(UserName=user_name)
-            for policy_name in inline.get("PolicyNames", []):
-                resp = self.iam.get_user_policy(UserName=user_name, PolicyName=policy_name)
-                doc  = resp.get("PolicyDocument", {})
-                if isinstance(doc, str):
-                    doc = json.loads(doc)
-                docs.append(doc)
-        except Exception:
-            pass
-
-        # Attached managed policies
-        try:
-            attached = self.iam.list_attached_user_policies(UserName=user_name)
-            for p in attached.get("AttachedPolicies", []):
-                arn     = p["PolicyArn"]
-                policy  = self.iam.get_policy(PolicyArn=arn)
-                version = policy["Policy"]["DefaultVersionId"]
-                pv      = self.iam.get_policy_version(PolicyArn=arn, VersionId=version)
-                doc     = pv["PolicyVersion"].get("Document", {})
-                if isinstance(doc, str):
-                    doc = json.loads(doc)
-                docs.append(doc)
-        except Exception:
-            pass
-
-        # Group policies — permissions inherited through IAM group membership
-        docs.extend(self._get_all_policies_for_user_groups(user_name))
-
-        return docs
-
-    def _get_all_policies_for_user_groups(self, user_name: str) -> list:
-        """
-        Return policy documents from every IAM group the user belongs to.
-        Covers both inline group policies and attached managed group policies.
-        """
-        docs = []
-
-        try:
-            groups_resp = self.iam.list_groups_for_user(UserName=user_name)
-        except Exception:
-            return docs
-
-        for group in groups_resp.get("Groups", []):
-            group_name = group["GroupName"]
-
-            # Inline group policies
-            try:
-                inline = self.iam.list_group_policies(GroupName=group_name)
-                for policy_name in inline.get("PolicyNames", []):
-                    resp = self.iam.get_group_policy(GroupName=group_name, PolicyName=policy_name)
-                    doc  = resp.get("PolicyDocument", {})
-                    if isinstance(doc, str):
-                        doc = json.loads(doc)
-                    docs.append(doc)
-            except Exception:
-                pass
-
-            # Attached managed group policies
-            try:
-                attached = self.iam.list_attached_group_policies(GroupName=group_name)
-                for p in attached.get("AttachedPolicies", []):
-                    arn     = p["PolicyArn"]
-                    policy  = self.iam.get_policy(PolicyArn=arn)
-                    version = policy["Policy"]["DefaultVersionId"]
-                    pv      = self.iam.get_policy_version(PolicyArn=arn, VersionId=version)
-                    doc     = pv["PolicyVersion"].get("Document", {})
-                    if isinstance(doc, str):
-                        doc = json.loads(doc)
-                    docs.append(doc)
-            except Exception:
-                pass
-
-        return docs
-
-    def _resolve_escalation_targets(
-        self, role_name: str, method_result: dict, all_role_names: set
-    ) -> list:
-        """
-        Determine the target role(s) for a detected escalation method.
-
-        Strategy:
-        1. If iam:passrole is one of the permissions found, look at the
-           resource ARNs bound to that action — the role name embedded in
-           the ARN is the escalation target.
-        2. If the resource is "*" or there is no PassRole, default to
-           "AdminRole" as the implied escalation target.
-        3. Always deduplicate and only return roles that exist in the graph.
-        """
-        targets = []
-        perms   = [p.lower() for p in method_result.get("permissions_found", [])]
-
-        if "iam:passrole" in perms:
-            for arn in method_result.get("resources", []):
+        if any("passrole" in permission.lower() for permission in found):
+            for arn in method.get("resources", []):
                 if arn == "*":
-                    # PassRole on * — target every high-privilege role we know about
-                    high_priv = [r for r in all_role_names if _is_high_privilege_role(r)]
-                    targets.extend(high_priv)
+                    targets.extend(
+                        role for role in role_names
+                        if any(hint in role.lower() for hint in _HIGH_PRIVILEGE_HINTS)
+                    )
                 else:
-                    extracted = _extract_name_from_arn(arn)
-                    if extracted and extracted in all_role_names:
-                        targets.append(extracted)
+                    name = _name_from_arn(arn)
+                    if name in role_names:
+                        targets.append(name)
 
         if not targets:
-            # Non-PassRole methods (iam:CreatePolicyVersion, iam:AttachRolePolicy, etc.)
-            # implicitly target AdminRole — that's what the attacker gains in the end.
-            targets.append("AdminRole")
+            targets = [
+                role for role in role_names
+                if any(hint in role.lower() for hint in _HIGH_PRIVILEGE_HINTS)
+            ]
 
-        # Never create a self-loop
-        return list(dict.fromkeys(t for t in targets if t != role_name))
+        return sorted({target for target in targets if target != principal})
+
+    # ── Policy retrieval ──────────────────────────────────────────────────────
+
+    def _role_policies(self, role_name: str) -> list[dict]:
+        documents = self._inline_policies(
+            self.iam.list_role_policies, self.iam.get_role_policy, RoleName=role_name
+        )
+        documents += self._managed_policies(self.iam.list_attached_role_policies, RoleName=role_name)
+        return documents
+
+    def _user_policies(self, user_name: str) -> list[dict]:
+        documents = self._inline_policies(
+            self.iam.list_user_policies, self.iam.get_user_policy, UserName=user_name
+        )
+        documents += self._managed_policies(self.iam.list_attached_user_policies, UserName=user_name)
+        # Group-inherited permissions are the most commonly missed source in
+        # real accounts; omitting them understates effective privilege.
+        documents += self._group_policies(user_name)
+        return documents
+
+    def _group_policies(self, user_name: str) -> list[dict]:
+        documents = []
+        try:
+            groups = self.iam.list_groups_for_user(UserName=user_name).get("Groups", [])
+        except (ClientError, BotoCoreError) as exc:
+            logger.debug("Could not list groups for %s: %s", user_name, exc)
+            return documents
+
+        for group in groups:
+            name = group["GroupName"]
+            documents += self._inline_policies(
+                self.iam.list_group_policies, self.iam.get_group_policy, GroupName=name
+            )
+            documents += self._managed_policies(self.iam.list_attached_group_policies, GroupName=name)
+
+        return documents
+
+    def _inline_policies(self, list_call, get_call, **kwargs) -> list[dict]:
+        documents = []
+        try:
+            for policy_name in list_call(**kwargs).get("PolicyNames", []):
+                response = get_call(PolicyName=policy_name, **kwargs)
+                documents.append(_as_document(response.get("PolicyDocument")))
+        except (ClientError, BotoCoreError) as exc:
+            logger.debug("Could not read inline policies for %s: %s", kwargs, exc)
+
+        return [document for document in documents if document]
+
+    def _managed_policies(self, list_call, **kwargs) -> list[dict]:
+        documents = []
+        try:
+            for policy in list_call(**kwargs).get("AttachedPolicies", []):
+                arn = policy["PolicyArn"]
+                version = self.iam.get_policy(PolicyArn=arn)["Policy"]["DefaultVersionId"]
+                document = self.iam.get_policy_version(PolicyArn=arn, VersionId=version)
+                documents.append(_as_document(document["PolicyVersion"].get("Document")))
+        except (ClientError, BotoCoreError) as exc:
+            logger.debug("Could not read managed policies for %s: %s", kwargs, exc)
+
+        return [document for document in documents if document]
 
 
-# ── Module-level helpers ───────────────────────────────────────────────────────
+# ── Module helpers ────────────────────────────────────────────────────────────
 
-def _flatten_principal(principal) -> list:
-    """Flatten any Principal value into a list of ARN strings."""
-    if principal == "*":
-        return ["*"]
+def _as_document(value) -> dict:
+    """Normalise a policy document that may arrive as a dict or a JSON string."""
+    if isinstance(value, dict):
+        return value
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError:
+            return {}
+    return {}
+
+
+def _statements(document: dict) -> list[dict]:
+    """Return a policy's statements, tolerating the single-object form."""
+    statement = (document or {}).get("Statement", [])
+    if isinstance(statement, dict):
+        return [statement]
+    return [item for item in statement if isinstance(item, dict)]
+
+
+def _as_list(value) -> list[str]:
+    if value is None:
+        return []
+    if isinstance(value, str):
+        return [value]
+    return [item for item in value if isinstance(item, str)]
+
+
+def _flatten_principal(principal) -> list[str]:
+    """Flatten any Principal form into a flat list of ARN strings."""
+    if principal is None:
+        return []
     if isinstance(principal, str):
         return [principal]
     if isinstance(principal, list):
-        return principal
+        return [item for item in principal if isinstance(item, str)]
     if isinstance(principal, dict):
-        result = []
-        for v in principal.values():
-            if isinstance(v, list):
-                result.extend(v)
-            else:
-                result.append(v)
-        return result
+        flattened = []
+        for value in principal.values():
+            flattened.extend(_as_list(value) if not isinstance(value, str) else [value])
+        return flattened
     return []
 
 
-def _extract_name_from_arn(arn: str) -> str:
+def _name_from_arn(arn: Optional[str]) -> Optional[str]:
     """
-    Extract the short name from an ARN or return the input if it's already a name.
-    arn:aws:iam::123456789012:role/AdminRole → AdminRole
-    arn:aws:iam::123456789012:user/DevUser  → DevUser
-    DevUser                                  → DevUser
+    Extract the short name from an ARN, or pass through a bare name.
+
+        arn:aws:iam::123456789012:role/AdminRole -> AdminRole
+        arn:aws:s3:::prod-bucket/*               -> prod-bucket
+        DevUser                                  -> DevUser
     """
     if not arn or arn == "*":
         return None
-    if arn.startswith("arn:"):
-        return arn.split("/")[-1]
-    return arn
+
+    if not arn.startswith("arn:"):
+        return arn
+
+    resource = arn.split(":", 5)[-1]
+    # Drop a trailing object path or wildcard so every object in a bucket maps
+    # to the one bucket node rather than a node per key.
+    name = resource.split("/")[1] if "/" in resource else resource
+    return name.rstrip("*").strip("/") or None
 
 
-def _infer_resource_type(arn: str) -> str:
-    """Infer AWS resource type from an ARN string."""
-    arn_lower = arn.lower()
-    if ":s3:"       in arn_lower or arn_lower.startswith("arn:aws:s3"):
-        return "S3Bucket"
-    if ":lambda:"   in arn_lower:
-        return "Lambda"
-    if ":dynamodb:" in arn_lower:
-        return "DynamoDB"
-    if ":secretsmanager:" in arn_lower:
-        return "SecretsManager"
-    if ":ec2:"      in arn_lower:
-        return "EC2Instance"
-    if ":sagemaker:" in arn_lower:
-        return "SageMakerNotebook"
-    if ":glue:"     in arn_lower:
-        return "GlueEndpoint"
-    if ":cloudformation:" in arn_lower:
-        return "CFNStack"
-    if ":iam:"      in arn_lower:
-        return "IAMResource"
+def _resource_type(arn: str) -> str:
+    """Infer the AWS service type from an ARN."""
+    lowered = arn.lower()
+    for marker, label in (
+        (":s3:", "S3Bucket"),
+        (":lambda:", "Lambda"),
+        (":dynamodb:", "DynamoDB"),
+        (":secretsmanager:", "SecretsManager"),
+        (":ec2:", "EC2Instance"),
+        (":sagemaker:", "SageMakerNotebook"),
+        (":glue:", "GlueEndpoint"),
+        (":cloudformation:", "CFNStack"),
+        (":rds:", "RDSInstance"),
+        (":kms:", "KMSKey"),
+        (":iam:", "IAMResource"),
+    ):
+        if marker in lowered:
+            return label
+
     return "Resource"
-
-
-def _is_high_privilege_role(role_name: str) -> bool:
-    """Heuristic: role names containing these keywords are likely high-privilege."""
-    keywords = {"admin", "root", "power", "superadmin", "fullaccess", "mighty"}
-    return any(kw in role_name.lower() for kw in keywords)

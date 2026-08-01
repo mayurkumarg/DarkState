@@ -1,228 +1,185 @@
 """
-Blast radius analysis — production-scale Python BFS approach.
+Blast radius scoring.
 
-Architecture decision: same as attack_paths.py.
-Fetch all edges once (O(E)), run Dijkstra in Python (O((V+E) log V)).
-Never use Cypher variable-length path traversal for analysis.
+Answers: if this identity is compromised, how much of the account goes with it?
+
+The score is 0-100 across three components, each weighted by how hard the
+reachable target is to get to — something two cheap hops away contributes far
+more than something eight expensive hops away.
+
+    Reach       (0-50)  breadth of identities reachable, weighted by privilege
+    Proximity   (0-40)  effort to the nearest administrative identity
+    Exposure    (0-10)  data-plane resources reachable through those identities
+
+The previous implementation inferred whether a reachable node was a role from
+the labels attached to graph *edges*, so any node that never appeared as an
+edge target was silently misclassified. Node types now come from the node
+records themselves.
 """
 
 import heapq
-from collections import defaultdict
-from app.database.neo4j_connection import neo4j_db
-from app.parsers.escalation_registry import CAN_ASSUME_EFFORT
+from typing import Optional
 
-MAX_DEPTH = 8   # applied in Python BFS — safe at any graph size
+from app.core.config import settings
+from app.graph.model import AttackGraph, NodeType, is_high_privilege
 
-_HIGH_PRIV_KEYWORDS = {
-    "admin", "root", "power", "superadmin", "fullaccess",
-    "mighty", "owner", "administrator", "privileged", "manager",
-}
+# Weighted reach that corresponds to a full breadth score. Calibrated so a
+# mid-size scenario with a handful of privileged roles nearby lands in the
+# 30-45 range rather than saturating.
+REACH_REFERENCE = 30.0
 
+BREADTH_MAX = 50
+PROXIMITY_MAX = 40
+EXPOSURE_MAX = 10
 
-def _is_high_privilege(name: str) -> bool:
-    n = name.lower()
-    return any(kw in n for kw in _HIGH_PRIV_KEYWORDS)
-
-
-# ── Edge fetch ────────────────────────────────────────────────────────────────
-
-def _fetch_edges(scenario_name: str = None) -> list[dict]:
-    params = {}
-    if scenario_name:
-        params["scenario_name"] = scenario_name
-        sc_match    = "MATCH (sc:Scenario {name: $scenario_name})"
-        scope_where = "WHERE (sc)-[:CONTAINS]->(a) AND (sc)-[:CONTAINS]->(b)"
-    else:
-        sc_match    = ""
-        scope_where = ""
-
-    query = f"""
-    {sc_match}
-    MATCH (a)-[r:CAN_ASSUME|CAN_ESCALATE]->(b)
-    {scope_where}
-    RETURN
-        a.name AS src,
-        b.name AS dst,
-        type(r)        AS edge_type,
-        r.effort_score AS effort_score,
-        labels(b)      AS dst_labels
-    """
-    return [dict(r) for r in neo4j_db.run_query(query, params)]
+HIGH_PRIVILEGE_WEIGHT = 3.0
+STANDARD_WEIGHT = 1.0
 
 
-def _fetch_resources(scenario_name: str = None) -> list[dict]:
-    """Resources reachable via HAS_ACCESS from roles."""
-    params = {}
-    if scenario_name:
-        params["scenario_name"] = scenario_name
-        sc_match    = "MATCH (sc:Scenario {name: $scenario_name})"
-        scope_where = "WHERE (sc)-[:CONTAINS]->(role) AND (sc)-[:CONTAINS]->(res)"
-    else:
-        sc_match    = ""
-        scope_where = ""
-
-    query = f"""
-    {sc_match}
-    MATCH (role:Role)-[:HAS_ACCESS]->(res:Resource)
-    {scope_where}
-    RETURN role.name AS role_name, res.name AS res_name
-    """
-    rows = neo4j_db.run_query(query, params)
-    return [dict(r) for r in rows]
-
-
-# ── In-memory Dijkstra ────────────────────────────────────────────────────────
-
-def _dijkstra_min_effort(edges: list[dict], source: str) -> dict:
-    """
-    Returns {node: min_effort} for all nodes reachable from source.
-    O((V+E) log V).
-    """
-    adj = defaultdict(list)
-    for e in edges:
-        cost = (e.get("effort_score") or 3) if e["edge_type"] == "CAN_ESCALATE" else CAN_ASSUME_EFFORT
-        adj[e["src"]].append((e["dst"], cost))
-
-    counter = 0  # tiebreaker for heapq
-    heap = [(0, counter, 0, source, frozenset([source]))]
-    best = {}
+def _min_effort_map(graph: AttackGraph, source: str, max_depth: int) -> dict[str, int]:
+    """Cheapest effort from `source` to every reachable node."""
+    counter = 0
+    heap: list[tuple[int, int, int, str]] = [(0, 0, 0, source)]
+    best: dict[str, int] = {}
 
     while heap:
-        effort, _, depth, node, visited = heapq.heappop(heap)
+        effort, _, depth, node = heapq.heappop(heap)
         if node in best:
             continue
         best[node] = effort
-        if depth >= MAX_DEPTH:
+
+        if depth >= max_depth:
             continue
-        for nxt, cost in adj.get(node, []):
-            if nxt not in visited and nxt not in best:
+
+        for edge in graph.outgoing(node):
+            if edge.target not in best:
                 counter += 1
-                heapq.heappush(heap, (effort + cost, counter, depth + 1, nxt, visited | {nxt}))
+                heapq.heappush(heap, (effort + edge.effort, counter, depth + 1, edge.target))
 
-    return best   # node -> min_effort (excludes source itself)
+    best.pop(source, None)
+    return best
 
 
-# ── Public API ────────────────────────────────────────────────────────────────
+def get_blast_radius(graph: AttackGraph, username: str) -> dict:
+    """Compute the blast radius score and its breakdown for one identity."""
+    if not graph.has_node(username):
+        return _empty(username, f"'{username}' does not exist in this scenario")
 
-def get_blast_radius(username: str, scenario_name: str = None):
-    """
-    Effort-weighted blast radius — O((V+E) log V), scales to 100k+ nodes.
+    reachable = _min_effort_map(graph, username, settings.max_path_depth)
 
-    Score formula (0–100):
-      A. Effort-weighted reach  (max 50): Σ importance/min_effort
-      B. High-privilege proximity (max 40): based on min effort to closest admin node
-      C. Resource exposure (max 10): Σ 1/min_effort for reachable resources
-    """
-    edges     = _fetch_edges(scenario_name)
-    resources = _fetch_resources(scenario_name)
+    if not reachable:
+        return _empty(username)
 
-    if not edges:
-        return _empty_result(username)
+    principals = {
+        name: effort
+        for name, effort in reachable.items()
+        if graph.node_type(name) != NodeType.RESOURCE
+    }
 
-    # role→set of resources it exposes
-    role_resources = defaultdict(set)
-    for r in resources:
-        role_resources[r["role_name"]].add(r["res_name"])
+    # A resource is exposed at the cost of the cheapest principal that can
+    # reach it — including the compromised identity's own direct access.
+    exposed: dict[str, int] = {}
+    for principal, effort in list(principals.items()) + [(username, 0)]:
+        for resource in graph.access.get(principal, ()):
+            if resource not in exposed or exposed[resource] > effort:
+                exposed[resource] = effort
 
-    # Dijkstra from username
-    reachable = _dijkstra_min_effort(edges, username)
+    # ── Reach ─────────────────────────────────────────────────────────────────
+    weighted_reach = sum(
+        (HIGH_PRIVILEGE_WEIGHT if is_high_privilege(name) else STANDARD_WEIGHT) / max(effort, 1)
+        for name, effort in principals.items()
+    )
+    breadth = min(int((weighted_reach / REACH_REFERENCE) * BREADTH_MAX), BREADTH_MAX)
 
-    # Separate roles from users in reachable set
-    # (nodes reachable that are roles — identify by presence in dst_labels)
-    dst_label_map = {e["dst"]: e.get("dst_labels") or [] for e in edges}
-    src_label_map = {e["src"]: [] for e in edges}  # sources could be users or roles
+    # ── Proximity ─────────────────────────────────────────────────────────────
+    privileged = {name: effort for name, effort in principals.items() if is_high_privilege(name)}
 
-    roles     = []   # (name, min_effort)
-    resources_reached = {}  # res_name -> min_effort
-
-    for node, min_effort in reachable.items():
-        labels = dst_label_map.get(node, [])
-        if "Role" in labels:
-            roles.append((node, min_effort))
-            # Resources via this role
-            for res in role_resources.get(node, set()):
-                if res not in resources_reached or resources_reached[res] > min_effort:
-                    resources_reached[res] = min_effort
-        elif "User" not in labels and node != username:
-            # Unknown label — treat as role if it has downstream edges
-            roles.append((node, min_effort))
-
-    if not roles and not resources_reached:
-        return _empty_result(username)
-
-    role_names     = [r[0] for r in roles]
-    resource_names = list(resources_reached.keys())
-
-    # ── Component A: Effort-weighted reach (max 50) ───────────────────────────
-    weighted_reach = 0.0
-    for name, effort in roles:
-        importance     = 3.0 if _is_high_privilege(name) else 1.0
-        weighted_reach += importance / max(effort, 1)
-
-    REACH_REF    = 30.0
-    breadth_score = min(int((weighted_reach / REACH_REF) * 50), 50)
-
-    # ── Component B: High-privilege proximity (max 40) ────────────────────────
-    high_priv_efforts = [e for n, e in roles if _is_high_privilege(n)]
-    if high_priv_efforts:
-        min_effort_to_highpriv = min(high_priv_efforts)
-        proximity_score = max(5, 40 - (min_effort_to_highpriv - 1) * 5)
+    if privileged:
+        nearest_effort = min(privileged.values())
+        nearest_role = min(privileged, key=lambda name: (privileged[name], name))
+        # Full marks when an admin is one cheap hop away, decaying by 5 per
+        # additional unit of effort and never falling below 5 while a path exists.
+        proximity = max(5, PROXIMITY_MAX - (nearest_effort - 1) * 5)
     else:
-        proximity_score = 0
+        nearest_effort = None
+        nearest_role = None
+        proximity = 0
 
-    # ── Component C: Resource exposure (max 10) ───────────────────────────────
-    weighted_resources = sum(1.0 / max(e, 1) for e in resources_reached.values())
-    resource_score     = min(int(weighted_resources * 2), 10)
+    # ── Exposure ──────────────────────────────────────────────────────────────
+    weighted_exposure = sum(1.0 / max(effort, 1) for effort in exposed.values())
+    exposure = min(int(weighted_exposure * 2), EXPOSURE_MAX)
 
-    # ── Final score ───────────────────────────────────────────────────────────
-    score = min(breadth_score + proximity_score + resource_score, 100)
-
-    if score > 70:
-        risk_level = "CRITICAL"
-    elif score > 50:
-        risk_level = "HIGH"
-    elif score > 25:
-        risk_level = "MEDIUM"
-    else:
-        risk_level = "LOW"
-
-    closest_highpriv = None
-    if high_priv_efforts:
-        min_e = min(high_priv_efforts)
-        closest_highpriv = next(n for n, e in roles if _is_high_privilege(n) and e == min_e)
+    score = min(breadth + proximity + exposure, 100)
 
     return {
-        "identity":               username,
-        "reachable_roles":        role_names,
-        "reachable_resources":    resource_names,
-        "blast_radius_score":     score,
-        "risk_level":             risk_level,
-        "closest_highpriv_role":  closest_highpriv,
-        "min_effort_to_highpriv": min(high_priv_efforts) if high_priv_efforts else None,
-        "total_reachable_nodes":  len(role_names) + len(resource_names),
+        "identity": username,
+        "identity_type": graph.node_type(username),
+        "blast_radius_score": score,
+        "risk_level": _risk_level(score),
+        "reachable_roles": sorted(principals),
+        "reachable_resources": sorted(exposed),
+        "total_reachable_nodes": len(principals) + len(exposed),
+        "closest_highpriv_role": nearest_role,
+        "min_effort_to_highpriv": nearest_effort,
         "score_breakdown": {
-            "breadth_score":      breadth_score,
-            "proximity_score":    proximity_score,
-            "resource_score":     resource_score,
+            "breadth_score": breadth,
+            "proximity_score": proximity,
+            "resource_score": exposure,
             "weighted_reach_raw": round(weighted_reach, 2),
         },
+        "explanation": _explain(username, score, principals, exposed, nearest_role, nearest_effort),
     }
 
 
-def _empty_result(username: str) -> dict:
+def _risk_level(score: int) -> str:
+    if score > 70:
+        return "CRITICAL"
+    if score > 50:
+        return "HIGH"
+    if score > 25:
+        return "MEDIUM"
+    return "LOW"
+
+
+def _explain(
+    username: str,
+    score: int,
+    principals: dict,
+    exposed: dict,
+    nearest_role: Optional[str],
+    nearest_effort: Optional[int],
+) -> str:
+    parts = [
+        f"Compromising {username} exposes {len(principals)} identity(ies) "
+        f"and {len(exposed)} resource(s)."
+    ]
+    if nearest_role:
+        parts.append(
+            f"The nearest administrative identity is {nearest_role}, "
+            f"reachable at effort {nearest_effort}."
+        )
+    else:
+        parts.append("No administrative identity is reachable from here.")
+    parts.append(f"Overall blast radius score: {score}/100 ({_risk_level(score)}).")
+    return " ".join(parts)
+
+
+def _empty(username: str, message: Optional[str] = None) -> dict:
     return {
-        "identity":               username,
-        "reachable_roles":        [],
-        "reachable_resources":    [],
-        "blast_radius_score":     0,
-        "risk_level":             "LOW",
-        "closest_highpriv_role":  None,
+        "identity": username,
+        "identity_type": NodeType.USER,
+        "blast_radius_score": 0,
+        "risk_level": "LOW",
+        "reachable_roles": [],
+        "reachable_resources": [],
+        "total_reachable_nodes": 0,
+        "closest_highpriv_role": None,
         "min_effort_to_highpriv": None,
-        "total_reachable_nodes":  0,
         "score_breakdown": {
-            "breadth_score":      0,
-            "proximity_score":    0,
-            "resource_score":     0,
+            "breadth_score": 0,
+            "proximity_score": 0,
+            "resource_score": 0,
             "weighted_reach_raw": 0.0,
         },
+        "explanation": message or f"{username} cannot reach any other identity or resource.",
     }

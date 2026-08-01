@@ -1,15 +1,34 @@
-boto3
-fastapi
-redis
-uvicorn
-neo4j
-pydantic
-python-dateutil
-pytz
-networkx
-pymongo
-python-jose[cryptography]
-passlib[bcrypt]
-python-multipart
-python-dotenv
+# DarkState backend dependencies.
+# Pinned to compatible-release ranges: patch and minor updates are picked up,
+# breaking major versions are not, so a fresh clone builds the same way months
+# from now.
+
+# ── Web framework ─────────────────────────────────────────────────────────────
+fastapi~=0.118.0
+uvicorn[standard]~=0.37.0
+python-multipart~=0.0.20
+
+# ── Configuration ─────────────────────────────────────────────────────────────
+pydantic~=2.12.0
+pydantic-settings~=2.11.0
+python-dotenv~=1.1.0
+
+# ── Databases ─────────────────────────────────────────────────────────────────
+neo4j~=6.0.0
+pymongo~=4.16.0
+
+# ── Authentication and secret storage ────────────────────────────────────────
+python-jose[cryptography]~=3.5.0
+passlib[bcrypt]~=1.7.4
+# passlib 1.7.4 reads bcrypt.__about__.__version__, which bcrypt 4.1 removed.
 bcrypt==4.0.1
+cryptography~=46.0.0
+
+# ── Cloud ─────────────────────────────────────────────────────────────────────
+boto3~=1.40.0
+
+# ── Graph algorithms ──────────────────────────────────────────────────────────
+networkx~=3.5
+
+# ── Optional analysis cache (degrades to a no-op when REDIS_URL is unset) ─────
+redis~=6.4.0

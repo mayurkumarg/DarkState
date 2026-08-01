@@ -1,52 +1,93 @@
-from app.database.neo4j_connection import neo4j_db
+"""
+Attack surface delta between two scenarios.
+
+Used to answer "did last week's IAM changes make us safer?" — snapshot the
+account before and after, then diff. Also useful as a CI gate: fail the build
+when a Terraform change introduces new escalation paths.
+
+Comparison is structural (which user can reach which privileged role) rather
+than a diff of enumerated path strings. Path strings churn whenever any
+intermediate role is renamed or a redundant hop appears, which produced large
+diffs for changes that altered no real access.
+"""
+
+from app.graph.model import AttackGraph, is_high_privilege
 
 
-def get_attack_paths_for_scenario(scenario_name: str) -> set:
-    """
-    Get all CAN_ASSUME attack paths that belong to a given scenario.
-    Returns a set of path strings like "DevUser → SupportRole → AdminRole".
-    """
+def _exposure_map(graph: AttackGraph, targets: list[str]) -> dict[str, set[str]]:
+    """{privileged role: set of users that can reach it}."""
+    return {
+        target: {user for user in graph.users if graph.can_reach(user, target)}
+        for target in targets
+    }
 
-    query = """
-    MATCH (s:Scenario {name: $scenario_name})-[:CONTAINS]->(u:User)
-    MATCH path = (u)-[:CAN_ASSUME*]->(r:Role {name: 'AdminRole'})
-    WHERE ALL(n in nodes(path) WHERE
-        (n:User AND (s)-[:CONTAINS]->(n)) OR
-        (n:Role AND (s)-[:CONTAINS]->(n))
+
+def compute_delta(baseline: AttackGraph, updated: AttackGraph) -> dict:
+    """Compare two scenario graphs and report how the attack surface moved."""
+    # Measure against every privileged role present in either snapshot, so a
+    # newly created admin role is not silently excluded from the comparison.
+    targets = sorted(
+        {role for role in baseline.roles if is_high_privilege(role)}
+        | {role for role in updated.roles if is_high_privilege(role)}
     )
-    RETURN [node in nodes(path) | node.name] AS path_nodes
-    """
 
-    results = neo4j_db.run_query(query, {"scenario_name": scenario_name})
-    return set(" → ".join(row["path_nodes"]) for row in results)
+    if not targets:
+        return {
+            "baseline_scenario": baseline.scenario,
+            "updated_scenario": updated.scenario,
+            "introduced": [],
+            "resolved": [],
+            "net_change": 0,
+            "regression": False,
+            "summary": "Neither scenario contains a privileged role to compare against.",
+        }
 
+    before = _exposure_map(baseline, targets)
+    after = _exposure_map(updated, targets)
 
-def compute_delta(baseline_scenario: str, updated_scenario: str):
-    """
-    Compare two scenarios and return the attack surface delta.
-    """
+    introduced, resolved = [], []
 
-    paths_a = get_attack_paths_for_scenario(baseline_scenario)
-    paths_b = get_attack_paths_for_scenario(updated_scenario)
+    for target in targets:
+        new_users = sorted(after.get(target, set()) - before.get(target, set()))
+        gone_users = sorted(before.get(target, set()) - after.get(target, set()))
 
-    new_paths = list(paths_b - paths_a)
-    resolved_paths = list(paths_a - paths_b)
-    net_change = len(new_paths) - len(resolved_paths)
-    regression = net_change > 0
+        if new_users:
+            introduced.append({"target": target, "users": new_users, "count": len(new_users)})
+        if gone_users:
+            resolved.append({"target": target, "users": gone_users, "count": len(gone_users)})
 
-    if regression:
-        summary = f"{len(new_paths)} new attack path(s) introduced, {len(resolved_paths)} resolved. Security REGRESSED."
-    elif net_change < 0:
-        summary = f"{len(resolved_paths)} attack path(s) resolved, {len(new_paths)} new. Security IMPROVED."
-    else:
-        summary = "No change in attack surface between scenarios."
+    total_introduced = sum(entry["count"] for entry in introduced)
+    total_resolved = sum(entry["count"] for entry in resolved)
+    net_change = total_introduced - total_resolved
 
     return {
-        "baseline_scenario": baseline_scenario,
-        "updated_scenario": updated_scenario,
-        "new_paths": new_paths,
-        "resolved_paths": resolved_paths,
+        "baseline_scenario": baseline.scenario,
+        "updated_scenario": updated.scenario,
+        "compared_targets": targets,
+        "introduced": introduced,
+        "resolved": resolved,
+        "total_introduced": total_introduced,
+        "total_resolved": total_resolved,
         "net_change": net_change,
-        "regression": regression,
-        "summary": summary
+        "regression": net_change > 0,
+        "summary": _summarise(total_introduced, total_resolved, net_change),
     }
+
+
+def _summarise(introduced: int, resolved: int, net_change: int) -> str:
+    if net_change > 0:
+        return (
+            f"Security regressed: {introduced} new user-to-privileged-role exposure(s) "
+            f"introduced against {resolved} resolved."
+        )
+    if net_change < 0:
+        return (
+            f"Security improved: {resolved} user-to-privileged-role exposure(s) resolved "
+            f"against {introduced} introduced."
+        )
+    if introduced:
+        return (
+            f"Attack surface shifted but did not grow: {introduced} exposure(s) introduced "
+            f"and {resolved} resolved."
+        )
+    return "No change in attack surface between the two scenarios."

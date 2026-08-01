@@ -1,116 +1,88 @@
 """
-Circular Trust Loop Detection via Strongly Connected Components (SCC)
+Circular trust detection.
 
-Novelty: Standard IAM audit tools only check one-directional escalation paths.
-DarkState detects *circular* trust relationships — cycles in the IAM graph where
-Role A trusts Role B which (directly or transitively) trusts Role A back.
+Most IAM audit tooling only follows escalation in one direction. DarkState also
+looks for *cycles*: RoleA can assume RoleB which can (transitively) assume
+RoleA again. Cycles matter because privilege inside one is uniform — an
+attacker who reaches any member of the cycle effectively holds all of them, and
+remediating a single edge inside the cycle changes nothing.
 
-Why it matters:
-  - Circular trust creates privilege amplification: an attacker who compromises
-    any node in the cycle gains access to all nodes in the cycle.
-  - It also indicates policy misconfiguration — IAM roles should not form
-    trust cycles in a well-designed environment.
+Algorithm
+    Tarjan's strongly connected components via networkx, O(V + E). Any
+    component with more than one member is a trust cycle.
 
-Algorithm: Kosaraju / Tarjan via networkx strongly_connected_components().
-Runs on the in-memory graph built from a Cypher edge query — no Neo4j GDS plugin needed.
+Entry points (external identities that can reach a cycle) are found with a
+single reverse BFS from the whole component. The previous implementation called
+has_path() for every node/member pair, which was O(V^2 (V + E)) and dominated
+runtime on any non-trivial graph.
 """
 
+from collections import deque
+
 import networkx as nx
-from app.database.neo4j_connection import neo4j_db
+
+from app.graph.model import AttackGraph, NodeType, is_high_privilege
+
+MAX_ENTRY_POINTS_REPORTED = 10
 
 
-def get_trust_loops(scenario_name: str = None):
-    """
-    Find all strongly connected components (size > 1) in the IAM privilege graph.
+def _to_networkx(graph: AttackGraph) -> nx.DiGraph:
+    directed = nx.DiGraph()
+    directed.add_nodes_from(graph.nodes)
+    for edge in graph.edges:
+        directed.add_edge(edge.source, edge.target, edge_type=edge.type)
+    return directed
 
-    A SCC with size > 1 means there is a cycle:
-      e.g. RoleA → RoleB → RoleC → RoleA
-    Any identity that can reach ANY node in the cycle effectively controls
-    ALL nodes in the cycle.
-    """
 
-    params = {}
-    if scenario_name:
-        params["scenario_name"] = scenario_name
-        sc_match      = "MATCH (sc:Scenario {name: $scenario_name})"
-        scope_where   = "WHERE (sc)-[:CONTAINS]->(a) AND (sc)-[:CONTAINS]->(b)"
-    else:
-        sc_match    = ""
-        scope_where = ""
+def _entry_points(graph: AttackGraph, component: set[str]) -> list[str]:
+    """External identities that can reach the component, via one reverse BFS."""
+    seen = set(component)
+    queue = deque(component)
 
-    query = f"""
-    {sc_match}
-    MATCH (a)-[r:CAN_ASSUME|CAN_ESCALATE]->(b)
-    {scope_where}
-    RETURN
-        a.name AS source,
-        b.name AS target,
-        type(r) AS edge_type,
-        labels(a) AS source_labels,
-        labels(b) AS target_labels
-    """
+    while queue:
+        node = queue.popleft()
+        for edge in graph.incoming(node):
+            if edge.source not in seen:
+                seen.add(edge.source)
+                queue.append(edge.source)
 
-    edges = neo4j_db.run_query(query, params)
+    return sorted(seen - component)
 
-    if not edges:
-        return {
-            "total_loops": 0,
-            "loops": [],
-            "affected_nodes": [],
-            "risk_level": "NONE",
-            "message": "No edges found — graph may be empty for this scenario.",
-        }
 
-    # Build directed graph
-    G = nx.DiGraph()
-    node_labels = {}
-    for row in edges:
-        src, dst = row["source"], row["target"]
-        G.add_edge(src, dst, edge_type=row["edge_type"])
-        node_labels[src] = row["source_labels"] or []
-        node_labels[dst] = row["target_labels"] or []
+def get_trust_loops(graph: AttackGraph) -> dict:
+    """Find every circular trust relationship in the scenario."""
+    if not graph.edges:
+        return _empty("This scenario contains no relationships, so no trust cycles exist.")
 
-    # Find all SCCs — components with more than one node are cycles
-    sccs = list(nx.strongly_connected_components(G))
-    cycles = [scc for scc in sccs if len(scc) > 1]
+    directed = _to_networkx(graph)
+    components = [
+        component
+        for component in nx.strongly_connected_components(directed)
+        if len(component) > 1
+    ]
 
-    if not cycles:
-        return {
-            "total_loops": 0,
-            "loops": [],
-            "affected_nodes": [],
-            "risk_level": "NONE",
-            "message": "No circular trust relationships detected. IAM graph is acyclic.",
-        }
+    if not components:
+        return _empty("No circular trust relationships detected — the IAM graph is acyclic.")
 
     loops = []
-    all_affected = set()
+    affected: set[str] = set()
 
-    for scc in cycles:
-        nodes = sorted(scc)
-        all_affected.update(nodes)
+    for component in components:
+        members = sorted(component)
+        affected.update(members)
 
-        # Build the subgraph for this SCC to find internal edges
-        subgraph = G.subgraph(scc)
-        internal_edges = [
-            {"from": u, "to": v, "edge_type": d["edge_type"]}
-            for u, v, d in subgraph.edges(data=True)
+        internal = [
+            {"from": edge.source, "to": edge.target, "type": edge.type}
+            for edge in graph.edges
+            if edge.source in component and edge.target in component
         ]
 
-        # Find external nodes that can reach this cycle (entry points)
-        entry_points = []
-        for node in G.nodes():
-            if node not in scc:
-                if any(nx.has_path(G, node, cycle_node) for cycle_node in scc):
-                    entry_points.append(node)
+        entries = _entry_points(graph, component)
+        has_user = any(graph.node_type(name) == NodeType.USER for name in members)
+        has_admin = any(is_high_privilege(name) for name in members)
 
-        # Classify risk: cycle containing a User is worse than pure Role cycle
-        has_user = any("User" in node_labels.get(n, []) for n in nodes)
-        has_admin = any(
-            "admin" in n.lower() or "root" in n.lower() or "super" in n.lower()
-            for n in nodes
-        )
-
+        # A cycle that already contains a user needs no escalation to enter, and
+        # one containing an admin means entering it grants administrative rights.
         if has_user and has_admin:
             risk = "CRITICAL"
         elif has_user or has_admin:
@@ -118,32 +90,45 @@ def get_trust_loops(scenario_name: str = None):
         else:
             risk = "MEDIUM"
 
-        loops.append({
-            "nodes": nodes,
-            "size": len(nodes),
-            "internal_edges": internal_edges,
-            "entry_points": entry_points[:10],  # cap at 10 for readability
-            "risk": risk,
-            "has_user_node": has_user,
-            "has_admin_node": has_admin,
-        })
+        loops.append(
+            {
+                "nodes": members,
+                "size": len(members),
+                "internal_edges": internal,
+                "entry_points": entries[:MAX_ENTRY_POINTS_REPORTED],
+                "total_entry_points": len(entries),
+                "risk": risk,
+                "has_user_node": has_user,
+                "has_admin_node": has_admin,
+                "explanation": (
+                    f"{len(members)} identities form a trust cycle. Reaching any one of "
+                    f"them grants control of all {len(members)}."
+                ),
+            }
+        )
 
-    # Sort by risk then size
-    risk_rank = {"CRITICAL": 3, "HIGH": 2, "MEDIUM": 1}
-    loops.sort(key=lambda l: (risk_rank.get(l["risk"], 0), l["size"]), reverse=True)
-
-    # Overall risk = worst loop
-    overall_risk = loops[0]["risk"] if loops else "NONE"
+    rank = {"CRITICAL": 3, "HIGH": 2, "MEDIUM": 1}
+    loops.sort(key=lambda loop: (rank.get(loop["risk"], 0), loop["size"]), reverse=True)
 
     return {
         "total_loops": len(loops),
         "loops": loops,
-        "affected_nodes": sorted(all_affected),
-        "total_affected_nodes": len(all_affected),
-        "risk_level": overall_risk,
+        "affected_nodes": sorted(affected),
+        "total_affected_nodes": len(affected),
+        "risk_level": loops[0]["risk"],
         "message": (
-            f"Found {len(loops)} circular trust loop(s) affecting "
-            f"{len(all_affected)} node(s). Any identity reaching a loop node "
-            f"gains control of all nodes in that loop."
+            f"Found {len(loops)} circular trust loop(s) affecting {len(affected)} identity(ies). "
+            f"Any identity that reaches a loop member gains control of every member."
         ),
+    }
+
+
+def _empty(message: str) -> dict:
+    return {
+        "total_loops": 0,
+        "loops": [],
+        "affected_nodes": [],
+        "total_affected_nodes": 0,
+        "risk_level": "NONE",
+        "message": message,
     }

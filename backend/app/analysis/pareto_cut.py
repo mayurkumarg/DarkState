@@ -1,37 +1,103 @@
 """
-Pareto-Optimized Remediation Strategies
+Pareto-optimal remediation options.
 
-Novelty: Standard min-cut algorithms optimize a single objective (fewest edges removed).
-DarkState generates a Pareto frontier of remediation options that trade off two
-competing objectives:
+A minimum cut answers "what is the cheapest complete fix?". Teams often cannot
+apply a complete fix immediately, so this module answers the adjacent question:
+of the single changes available, which give the best security return for the
+operational disruption they cause?
 
-  Objective 1 — Risk Reduction:     % of attack paths eliminated
-  Objective 2 — Business Disruption: number of legitimate role assumption edges cut
+Two competing objectives per candidate change:
 
-A security team can then choose their operating point on the frontier:
-  - "Aggressive": maximum risk reduction, accept more disruption
-  - "Conservative": minimum disruption, accept some residual risk
-  - "Balanced": Pareto-optimal knee point
+    Risk reduction     share of currently-exposed users that lose all access
+                       to the target once the edge is cut
+    Disruption cost    1 to revoke an escalation permission, 3 to rewrite a
+                       trust policy that legitimate workloads may depend on
 
-Algorithm:
-  1. Enumerate candidate edge cuts (each individual edge that appears in any attack path)
-  2. For each candidate, compute (risk_reduction, disruption_cost)
-  3. Build the Pareto frontier — discard any option dominated by another
-  4. Return the full frontier + the three named strategies above
+Options dominated on both objectives are discarded; what remains is the Pareto
+frontier, plus three named operating points on it.
 
-Disruption cost model:
-  CAN_ESCALATE edge cut → cost 1 (only removes a dangerous permission)
-  CAN_ASSUME edge cut   → cost 3 (breaks a legitimate role assumption chain)
+Metric note
+    The previous implementation enumerated every user-to-target path with a
+    variable-length Cypher query and scored edges by the fraction of paths they
+    appeared on. That is exponential in path length (it did not return on
+    dense graphs), and path counts are dominated by combinatorial branching, so
+    they overstate the value of edges near the target. Counting *exposed users
+    actually severed* is polynomial and measures the outcome teams care about.
 """
 
-from app.database.neo4j_connection import neo4j_db
+from typing import Optional
+
+from app.graph.model import AttackGraph, EdgeType
 from app.parsers.escalation_registry import get_method
 
-MAX_DEPTH = 15
+ESCALATE_COST = 1
+ASSUME_COST = 3
+
+#: Upper bound on candidate edges evaluated, so a very large account degrades
+#: to "the most relevant options" instead of a slow request.
+MAX_CANDIDATES = 400
+
+
+def _exposed_users(graph: AttackGraph, target: str, blocked: Optional[tuple[str, str]] = None) -> set[str]:
+    """Users that can reach `target`, optionally with one edge removed."""
+    exposed = set()
+    for user in graph.users:
+        if _can_reach_without(graph, user, target, blocked):
+            exposed.add(user)
+    return exposed
+
+
+def _can_reach_without(
+    graph: AttackGraph,
+    source: str,
+    target: str,
+    blocked: Optional[tuple[str, str]],
+) -> bool:
+    """Reachability check that ignores a single edge."""
+    if source == target:
+        return True
+
+    seen = {source}
+    stack = [source]
+
+    while stack:
+        node = stack.pop()
+        for edge in graph.outgoing(node):
+            if blocked is not None and (edge.source, edge.target) == blocked:
+                continue
+            if edge.target == target:
+                return True
+            if edge.target not in seen:
+                seen.add(edge.target)
+                stack.append(edge.target)
+
+    return False
+
+
+def _candidate_edges(graph: AttackGraph, target: str, exposed: set[str]) -> list:
+    """
+    Edges that could matter: those an exposed user can reach, and from whose
+    head the target is still reachable. Everything else lies off all attack
+    paths and cutting it changes nothing.
+    """
+    forward = set()
+    for user in exposed:
+        forward |= graph.reachable_from(user)
+        forward.add(user)
+
+    candidates = [
+        edge
+        for edge in graph.edges
+        if edge.source in forward and (edge.target == target or graph.can_reach(edge.target, target))
+    ]
+
+    # Escalation edges are cheaper to remediate, so prefer them when capping.
+    candidates.sort(key=lambda edge: (0 if edge.is_escalation else 1, edge.source, edge.target))
+    return candidates[:MAX_CANDIDATES]
 
 
 def _dominates(a: dict, b: dict) -> bool:
-    """Return True if option a Pareto-dominates option b."""
+    """True when `a` is at least as good on both objectives and better on one."""
     return (
         a["risk_reduction"] >= b["risk_reduction"]
         and a["disruption_cost"] <= b["disruption_cost"]
@@ -42,159 +108,115 @@ def _dominates(a: dict, b: dict) -> bool:
     )
 
 
-def _build_pareto_frontier(options: list) -> list:
-    """Filter options to only those on the Pareto frontier."""
-    frontier = []
-    for opt in options:
-        dominated = False
-        for other in options:
-            if other is not opt and _dominates(other, opt):
-                dominated = True
-                break
-        if not dominated:
-            frontier.append(opt)
-    return frontier
+def _pareto_frontier(options: list[dict]) -> list[dict]:
+    """Keep only the non-dominated options."""
+    return [
+        option
+        for option in options
+        if not any(other is not option and _dominates(other, option) for other in options)
+    ]
 
 
-def get_pareto_remediation(target: str = "AdminRole", scenario_name: str = None):
-    """
-    Generate a Pareto frontier of remediation strategies.
-
-    Each point on the frontier represents a unique trade-off between
-    risk reduction (% attack paths eliminated) and business disruption
-    (number of legitimate trust relationships broken).
-    """
-
-    params = {"target": target}
-    if scenario_name:
-        params["scenario_name"] = scenario_name
-        target_filter = "{name: $target, scenario: $scenario_name}"
-    else:
-        target_filter = "{name: $target}"
-
-    query = f"""
-    MATCH path = (u:User)-[:CAN_ASSUME|CAN_ESCALATE*1..{MAX_DEPTH}]->(r:Role {target_filter})
-    RETURN
-        [node in nodes(path) | node.name] AS path_nodes,
-        [rel  in relationships(path) | {{
-            edge_type:   type(rel),
-            method_id:   rel.method_id,
-            method_name: rel.method_name,
-            permissions: rel.permissions,
-            severity:    rel.severity
-        }}] AS path_rels
-    """
-
-    results = neo4j_db.run_query(query, params)
-
-    if not results:
+def _remediation(edge, source: str, target: str) -> dict:
+    """Build the fix instructions for one candidate edge."""
+    if edge.is_escalation:
+        meta = get_method(edge.method_id) or {}
+        permissions = list(edge.permissions) or meta.get("permissions", [])
         return {
-            "target": target,
-            "total_attack_paths": 0,
-            "pareto_frontier": [],
-            "strategies": {},
-            "message": f"No attack paths to {target}. No remediation needed.",
+            "method_name": edge.method_name,
+            "permissions": permissions,
+            "severity": edge.severity or meta.get("severity", "UNKNOWN"),
+            "aws_fix": meta.get("aws_fix")
+            or f"Revoke {', '.join(permissions) or 'the escalation permissions'} from {source}",
         }
 
-    # Build path structures
-    all_paths = []
-    for row in results:
-        nodes = row["path_nodes"]
-        rels = row["path_rels"]
-        edges = []
-        for i, rel in enumerate(rels):
-            edge_key = (nodes[i], nodes[i + 1])
-            edges.append((edge_key, rel))
-        all_paths.append({
-            "path_str": " → ".join(nodes),
-            "edges": edges,
-            "edge_keys": [e[0] for e in edges],
-        })
+    return {
+        "severity": "MEDIUM",
+        "aws_fix": (
+            f"aws iam update-assume-role-policy --role-name {target} "
+            f"--policy-document file://trust-policy.json  "
+            f"# remove the {source} principal from {target}'s trust policy"
+        ),
+    }
 
-    total_paths = len(all_paths)
 
-    # Collect all candidate edges across all paths
-    edge_meta = {}
-    for path in all_paths:
-        for edge_key, rel in path["edges"]:
-            if edge_key not in edge_meta:
-                edge_meta[edge_key] = rel
+def get_pareto_remediation(graph: AttackGraph, target: str = "AdminRole") -> dict:
+    """Generate the Pareto frontier of single-edge remediation options."""
+    if not graph.has_node(target):
+        return _empty(target, f"Role '{target}' was not found in this scenario.")
 
-    # Score each candidate edge cut
+    exposed = _exposed_users(graph, target)
+    if not exposed:
+        return _empty(target, f"No user can reach {target}. No remediation is needed.")
+
+    baseline = len(exposed)
     options = []
-    for edge_key, rel in edge_meta.items():
-        src, dst = edge_key
-        edge_type = rel.get("edge_type", "CAN_ASSUME")
 
-        # How many paths does cutting this edge eliminate?
-        paths_eliminated = sum(
-            1 for p in all_paths if edge_key in p["edge_keys"]
+    for edge in _candidate_edges(graph, target, exposed):
+        remaining = sum(
+            1
+            for user in exposed
+            if _can_reach_without(graph, user, target, (edge.source, edge.target))
         )
-        risk_reduction = round((paths_eliminated / total_paths) * 100, 1)
+        severed = baseline - remaining
 
-        # Disruption cost: CAN_ESCALATE = 1 (permission revoke), CAN_ASSUME = 3 (trust policy change)
-        disruption_cost = 1 if edge_type == "CAN_ESCALATE" else 3
+        if severed == 0:
+            continue  # cutting this edge changes nothing
 
-        method_id = rel.get("method_id")
-        method = get_method(method_id) if method_id else {}
-
-        opt = {
-            "from": src,
-            "to": dst,
-            "edge_type": edge_type,
-            "risk_reduction": risk_reduction,
-            "paths_eliminated": paths_eliminated,
-            "disruption_cost": disruption_cost,
-            "severity": rel.get("severity") or method.get("severity", "UNKNOWN"),
+        option = {
+            "from": edge.source,
+            "to": edge.target,
+            "edge_type": edge.type,
+            "risk_reduction": round((severed / baseline) * 100, 1),
+            "users_severed": severed,
+            "users_remaining": remaining,
+            "disruption_cost": ESCALATE_COST if edge.is_escalation else ASSUME_COST,
         }
+        option.update(_remediation(edge, edge.source, edge.target))
+        options.append(option)
 
-        if edge_type == "CAN_ESCALATE":
-            opt["method_name"] = rel.get("method_name") or method.get("name", "Unknown")
-            opt["permissions"] = rel.get("permissions") or method.get("permissions", [])
-            opt["aws_fix"] = method.get("aws_fix", f"Revoke {opt['permissions']} from {src}")
-        else:
-            opt["aws_fix"] = (
-                f"aws iam update-assume-role-policy --role-name {dst} "
-                f"--policy-document '{{\"Version\":\"2012-10-17\",\"Statement\":[]}}' "
-                f"# remove {src} from trust policy of {dst}"
-            )
+    if not options:
+        return _empty(
+            target,
+            f"No single change severs any user from {target} — the graph has redundant "
+            f"paths, so use the minimum cut for a complete fix.",
+        )
 
-        options.append(opt)
+    frontier = _pareto_frontier(options)
+    frontier.sort(key=lambda option: (-option["risk_reduction"], option["disruption_cost"]))
 
-    # Build Pareto frontier
-    frontier = _build_pareto_frontier(options)
-    frontier.sort(key=lambda o: (-o["risk_reduction"], o["disruption_cost"]))
-
-    # Named strategies
-    strategies = {}
-
-    # Aggressive: highest risk reduction (accept most disruption)
-    if frontier:
-        strategies["aggressive"] = max(frontier, key=lambda o: o["risk_reduction"])
-
-    # Conservative: lowest disruption (accept least risk reduction)
-    if frontier:
-        strategies["conservative"] = min(frontier, key=lambda o: o["disruption_cost"])
-
-    # Balanced: maximize risk_reduction / disruption_cost ratio (knee point)
-    if frontier:
-        def balance_score(o):
-            if o["disruption_cost"] == 0:
-                return float("inf")
-            return o["risk_reduction"] / o["disruption_cost"]
-        strategies["balanced"] = max(frontier, key=balance_score)
+    strategies = {
+        # Most risk removed, whatever it costs operationally.
+        "aggressive": max(frontier, key=lambda o: (o["risk_reduction"], -o["disruption_cost"])),
+        # Least operational disruption, whatever risk remains.
+        "conservative": min(frontier, key=lambda o: (o["disruption_cost"], -o["risk_reduction"])),
+        # Best security return per unit of disruption.
+        "balanced": max(frontier, key=lambda o: o["risk_reduction"] / o["disruption_cost"]),
+    }
 
     return {
         "target": target,
-        "total_attack_paths": total_paths,
+        "exposed_users": baseline,
         "total_candidate_edges": len(options),
         "pareto_frontier": frontier,
         "pareto_frontier_size": len(frontier),
         "strategies": strategies,
         "message": (
-            f"Generated {len(frontier)} Pareto-optimal remediation options from "
-            f"{len(options)} candidate edge cuts across {total_paths} attack path(s). "
-            f"Choose 'aggressive' for max security, 'conservative' for min disruption, "
-            f"or 'balanced' for the optimal trade-off point."
+            f"Evaluated {len(options)} candidate change(s) against {baseline} exposed user(s) "
+            f"and found {len(frontier)} Pareto-optimal option(s). Choose 'aggressive' for "
+            f"maximum risk reduction, 'conservative' for minimum disruption, or 'balanced' "
+            f"for the best trade-off."
         ),
+    }
+
+
+def _empty(target: str, message: str) -> dict:
+    return {
+        "target": target,
+        "exposed_users": 0,
+        "total_candidate_edges": 0,
+        "pareto_frontier": [],
+        "pareto_frontier_size": 0,
+        "strategies": {},
+        "message": message,
     }

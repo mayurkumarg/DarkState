@@ -1,42 +1,38 @@
-# Python
-venv/
-.venv/
+# ── Python ────────────────────────────────────────────────────────────────────
 __pycache__/
-*.pyc
-*.pyo
-*.pyd
+*.py[cod]
 *.egg-info/
-dist/
-build/
+.venv/
+venv/
+env/
+.pytest_cache/
+.ruff_cache/
+.coverage
+coverage.xml
+htmlcov/
 
-# Environment
+# ── Node ──────────────────────────────────────────────────────────────────────
+node_modules/
+/frontend/build/
+npm-debug.log*
+yarn-error.log*
+
+# ── Environment and secrets ───────────────────────────────────────────────────
 .env
 .env.*
 !.env.example
 
-# macOS
-.DS_Store
-
-# Windows scripts
-*.bat
-
-# Claude memory
-.claude/
-
-# Node
-node_modules/
-
-# Logs
+# ── Logs and runtime artefacts ────────────────────────────────────────────────
 *.log
+backend/logs/
+volume/
 
-# Docker
-*.dockerignore
-
-# IDE
+# ── Editors and OS ────────────────────────────────────────────────────────────
 .vscode/
 .idea/
+*.swp
+.DS_Store
+Thumbs.db
 
-# Test cache
-.pytest_cache/
-.coverage
-htmlcov/
+# ── Agent tooling ─────────────────────────────────────────────────────────────
+.claude/

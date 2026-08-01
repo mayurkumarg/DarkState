@@ -1,252 +1,198 @@
 """
-Attack path analysis — production-scale Python BFS approach.
+Attack path discovery.
 
-Architecture decision:
-  Neo4j is used ONLY as an edge store (one O(E) fetch per request).
-  All graph traversal runs in Python with a priority-queue Dijkstra.
+Finds the cheapest privilege escalation route from a starting identity to every
+role it can reach, where "cheapest" means lowest total attacker effort.
 
-Why not Cypher variable-length paths (*1..N)?
-  Cypher enumerates every possible path before filtering — O(E^N) worst case.
-  With 1,000+ nodes and depth 8 that never returns.
-  Python BFS/Dijkstra is O((V+E) log V) — linear in graph size, scales to
-  100k+ nodes with no timeout risk.
+Effort model
+    Each hop carries an effort score. A plain sts:AssumeRole grant is cheap
+    (the attacker just calls the API); a multi-permission escalation technique
+    is expensive (it needs specific permissions and more steps). Scores come
+    from the escalation registry, so the ranking reflects real-world difficulty
+    rather than raw hop count — a 2-hop path through a hard technique is
+    correctly ranked below a 4-hop path of simple role assumptions.
+
+Algorithm
+    Dijkstra over the in-memory graph, O((V + E) log V).
 """
 
 import heapq
-from collections import defaultdict
-from app.database.neo4j_connection import neo4j_db
-from app.parsers.escalation_registry import CAN_ASSUME_EFFORT, get_method
+from typing import Optional
 
-MAX_DEPTH = 8   # hops limit applied in Python BFS — safe at any graph size
+from app.core.config import settings
+from app.graph.model import SEVERITY_RANK, AttackGraph, Edge, EdgeType, NodeType
 
 
-# ── Edge fetch ────────────────────────────────────────────────────────────────
-
-def _fetch_edges(scenario_name: str = None) -> list[dict]:
-    """Single O(E) query — returns all CAN_ASSUME/CAN_ESCALATE edges."""
-    params = {}
-    if scenario_name:
-        params["scenario_name"] = scenario_name
-        sc_match    = "MATCH (sc:Scenario {name: $scenario_name})"
-        scope_where = "WHERE (sc)-[:CONTAINS]->(a) AND (sc)-[:CONTAINS]->(b)"
-    else:
-        sc_match    = ""
-        scope_where = ""
-
-    query = f"""
-    {sc_match}
-    MATCH (a)-[r:CAN_ASSUME|CAN_ESCALATE]->(b)
-    {scope_where}
-    RETURN
-        a.name AS src,
-        b.name AS dst,
-        type(r)           AS edge_type,
-        r.method_id       AS method_id,
-        r.method_name     AS method_name,
-        r.permissions     AS permissions,
-        r.severity        AS severity,
-        r.effort_score    AS effort_score,
-        labels(a)         AS src_labels,
-        labels(b)         AS dst_labels
+def _shortest_paths(
+    graph: AttackGraph,
+    source: str,
+    max_depth: int,
+) -> dict[str, tuple[int, list[Edge]]]:
     """
-    return [dict(r) for r in neo4j_db.run_query(query, params)]
+    Cheapest-effort path from `source` to every reachable node.
 
-
-def _fetch_user_exists(username: str, scenario_name: str = None) -> bool:
-    params = {"username": username}
-    if scenario_name:
-        params["scenario_name"] = scenario_name
-        query = """
-        MATCH (sc:Scenario {name: $scenario_name})-[:CONTAINS]->(u {name: $username})
-        RETURN count(u) AS n
-        """
-    else:
-        query = "MATCH (u {name: $username}) RETURN count(u) AS n"
-    rows = neo4j_db.run_query(query, params)
-    return bool(rows and rows[0]["n"] > 0)
-
-
-# ── In-memory graph ───────────────────────────────────────────────────────────
-
-def _build_adjacency(edges: list[dict]):
+    Returns {node: (total_effort, [edges])}. Paths are simple (no repeated
+    node), which is the correct model here: revisiting an identity gains an
+    attacker nothing.
     """
-    adj[node] = list of (neighbour, edge_meta_dict)
-    """
-    adj = defaultdict(list)
-    for e in edges:
-        cost = (e.get("effort_score") or 3) if e["edge_type"] == "CAN_ESCALATE" else CAN_ASSUME_EFFORT
-        adj[e["src"]].append({
-            "to":           e["dst"],
-            "edge_type":    e["edge_type"],
-            "method_id":    e.get("method_id"),
-            "method_name":  e.get("method_name"),
-            "permissions":  e.get("permissions") or [],
-            "severity":     e.get("severity"),
-            "effort_score": cost,
-            "dst_labels":   e.get("dst_labels") or [],
-        })
-    return adj
-
-
-# ── Dijkstra — cheapest path from source to every reachable Role ──────────────
-
-def _dijkstra(adj: dict, source: str, target_node: str = None) -> dict:
-    """
-    Priority-queue Dijkstra.  O((V+E) log V).
-    Returns {node: (total_effort, path_steps)} for each reachable Role node.
-    path_steps: list of step dicts compatible with _build_path().
-    """
-    counter = 0  # tiebreaker so heapq never compares steps lists
-    # (effort, counter, depth, node, steps_so_far, visited_set)
-    heap    = [(0, counter, 0, source, [], frozenset([source]))]
-    best    = {}   # node -> min effort seen
-    results = {}   # role_name -> (effort, steps)
+    # (effort, tiebreaker, depth, node, path_edges, visited)
+    # The tiebreaker keeps heapq from ever comparing the list/frozenset payloads.
+    counter = 0
+    heap: list[tuple[int, int, int, str, list[Edge], frozenset]] = [
+        (0, 0, 0, source, [], frozenset({source}))
+    ]
+    best: dict[str, int] = {}
+    results: dict[str, tuple[int, list[Edge]]] = {}
 
     while heap:
-        effort, _, depth, node, steps, visited = heapq.heappop(heap)
+        effort, _, depth, node, path, visited = heapq.heappop(heap)
 
         if node in best and best[node] <= effort:
             continue
         best[node] = effort
 
         if node != source:
-            want_node = (target_node is None or target_node == "any" or node == target_node)
-            if want_node and (node not in results or results[node][0] > effort):
-                results[node] = (effort, list(steps))
+            results[node] = (effort, path)
 
-        if depth >= MAX_DEPTH:
+        if depth >= max_depth:
             continue
 
-        for edge in adj.get(node, []):
-            nxt = edge["to"]
-            if nxt in visited:
+        for edge in graph.outgoing(node):
+            if edge.target in visited:
                 continue
-            new_effort = effort + edge["effort_score"]
-            new_steps  = steps + [{"from": node, **edge}]
-            counter   += 1
-            heapq.heappush(heap, (new_effort, counter, depth + 1, nxt, new_steps, visited | {nxt}))
+            counter += 1
+            heapq.heappush(
+                heap,
+                (
+                    effort + edge.effort,
+                    counter,
+                    depth + 1,
+                    edge.target,
+                    path + [edge],
+                    visited | {edge.target},
+                ),
+            )
 
     return results
 
 
-# ── Path builder ──────────────────────────────────────────────────────────────
+def _classify_risk(path_edges: list[Edge]) -> str:
+    """
+    Risk of a single path.
 
-def _build_path(target: str, effort: int, steps: list) -> dict:
-    nodes = [steps[0]["from"]] + [s["to"] for s in steps] if steps else [target]
+    A path that uses a known escalation technique inherits that technique's
+    severity — the attacker gains privilege the environment never intended to
+    grant. A path made only of legitimate role assumptions is graded on length,
+    since a short chain to a privileged role is still a real exposure.
+    """
+    severities = [edge.severity for edge in path_edges if edge.is_escalation and edge.severity]
 
-    formatted_steps = []
-    for s in steps:
-        step = {
-            "from":       s["from"],
-            "to":         s["to"],
-            "edge_type":  s["edge_type"],
-            "effort_score": s["effort_score"],
-        }
-        if s["edge_type"] == "CAN_ESCALATE":
-            method_id = s.get("method_id")
-            if not s.get("method_name") and method_id:
-                meta = get_method(method_id) or {}
-                s["method_name"]  = meta.get("name", "Unknown method")
-                s["permissions"]  = meta.get("permissions", [])
-                s["severity"]     = meta.get("severity", "UNKNOWN")
-            step["method_id"]   = method_id
-            step["method_name"] = s.get("method_name") or "Unknown method"
-            step["permissions"] = s.get("permissions") or []
-            step["severity"]    = s.get("severity") or "UNKNOWN"
-        formatted_steps.append(step)
+    if severities:
+        return max(severities, key=lambda s: SEVERITY_RANK.get(s, 0))
 
-    hops = len(steps)
-    escalation_severities = [
-        s["severity"] for s in formatted_steps
-        if s["edge_type"] == "CAN_ESCALATE" and s.get("severity")
-    ]
+    hops = len(path_edges)
+    if hops <= 1:
+        return "HIGH"
+    if hops == 2:
+        return "MEDIUM"
+    return "LOW"
 
-    if "CRITICAL" in escalation_severities:
-        risk = "CRITICAL"
-    elif "HIGH" in escalation_severities:
-        risk = "HIGH"
-    elif escalation_severities:
-        risk = "MEDIUM"
-    elif hops <= 1:
-        risk = "CRITICAL"
-    elif hops == 2:
-        risk = "HIGH"
-    elif hops == 3:
-        risk = "MEDIUM"
-    else:
-        risk = "LOW"
+
+def _build_path(graph: AttackGraph, target: str, effort: int, edges: list[Edge]) -> dict:
+    """Shape one path into an explainable API response object."""
+    nodes = [edges[0].source] + [edge.target for edge in edges] if edges else [target]
 
     return {
-        "path":         " → ".join(nodes),
-        "target":       target,
-        "hops":         hops,
+        "target": target,
+        "target_type": graph.node_type(target),
+        "path": nodes,
+        "path_string": " -> ".join(nodes),
+        "hops": len(edges),
         "effort_score": effort,
-        "risk":         risk,
-        "steps":        formatted_steps,
+        "risk": _classify_risk(edges),
+        "uses_escalation": any(edge.is_escalation for edge in edges),
+        "steps": [
+            {**edge.to_dict(), "explanation": edge.describe()}
+            for edge in edges
+        ],
     }
 
-
-# ── Public API ────────────────────────────────────────────────────────────────
 
 def get_attack_paths(
+    graph: AttackGraph,
     username: str,
-    scenario_name: str = None,
-    target_node: str = None,
+    target_node: Optional[str] = None,
     page: int = 1,
     page_size: int = 20,
-):
+) -> dict:
     """
-    Find privilege escalation paths from a user, sorted by effort.
+    Find privilege escalation paths from `username`.
 
-    Production-scale algorithm:
-      1. Fetch all CAN_ASSUME/CAN_ESCALATE edges in one O(E) query.
-      2. Build in-memory adjacency list.
-      3. Dijkstra from username — O((V+E) log V), scales to 100k+ nodes.
-      4. One minimum-effort path per target role.
-      5. Paginate results.
+    When `target_node` is given, only the path to that role is returned;
+    otherwise one cheapest path per reachable role is returned, ordered by
+    attacker effort so the most likely route appears first.
     """
-    edges = _fetch_edges(scenario_name)
+    if not graph.has_node(username):
+        return _empty(username, target_node, page, page_size,
+                      f"'{username}' does not exist in this scenario")
 
-    if not edges:
+    reachable = _shortest_paths(graph, username, settings.max_path_depth)
+
+    if target_node and target_node != "any":
+        reachable = {k: v for k, v in reachable.items() if k == target_node}
+    else:
+        # Resources are endpoints of HAS_ACCESS, not identities an attacker
+        # pivots through — report only principals here.
+        reachable = {
+            name: value
+            for name, value in reachable.items()
+            if graph.node_type(name) != NodeType.RESOURCE
+        }
+
+    if not reachable:
         return _empty(username, target_node, page, page_size)
 
-    adj     = _build_adjacency(edges)
-    results = _dijkstra(adj, username, target_node if target_node != "any" else None)
-
-    if not results:
-        return _empty(username, target_node, page, page_size)
-
-    all_paths = [
-        _build_path(role, effort, steps)
-        for role, (effort, steps) in results.items()
+    paths = [
+        _build_path(graph, target, effort, edges)
+        for target, (effort, edges) in reachable.items()
     ]
-    all_paths.sort(key=lambda p: p["effort_score"])
+    paths.sort(key=lambda p: (p["effort_score"], p["hops"], p["target"]))
 
-    severity_rank = {"CRITICAL": 4, "HIGH": 3, "MEDIUM": 2, "LOW": 1, "NONE": 0}
-    overall_risk  = max(all_paths, key=lambda p: severity_rank.get(p["risk"], 0))["risk"]
+    overall_risk = max(
+        (p["risk"] for p in paths), key=lambda r: SEVERITY_RANK.get(r, 0), default="NONE"
+    )
 
-    total      = len(all_paths)
-    start      = (page - 1) * page_size
-    page_paths = all_paths[start:start + page_size]
+    total = len(paths)
+    start = (page - 1) * page_size
 
     return {
-        "username":    username,
-        "paths":       page_paths,
+        "username": username,
+        "paths": paths[start : start + page_size],
         "total_paths": total,
-        "risk_level":  overall_risk,
-        "page":        page,
-        "page_size":   page_size,
-        "total_pages": (total + page_size - 1) // page_size,
+        "risk_level": overall_risk,
+        "escalation_paths": sum(1 for p in paths if p["uses_escalation"]),
+        "page": page,
+        "page_size": page_size,
+        "total_pages": max(1, (total + page_size - 1) // page_size),
     }
 
 
-def _empty(username, target_node, page, page_size):
+def _empty(
+    username: str,
+    target_node: Optional[str],
+    page: int,
+    page_size: int,
+    message: Optional[str] = None,
+) -> dict:
+    destination = target_node or "any role"
     return {
-        "username":    username,
-        "paths":       [],
+        "username": username,
+        "paths": [],
         "total_paths": 0,
-        "risk_level":  "NONE",
-        "page":        page,
-        "page_size":   page_size,
-        "message":     f"No attack paths found from {username} to {target_node or 'any role'}",
+        "risk_level": "NONE",
+        "escalation_paths": 0,
+        "page": page,
+        "page_size": page_size,
+        "total_pages": 1,
+        "message": message or f"No attack paths found from {username} to {destination}",
     }

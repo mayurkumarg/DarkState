@@ -1,46 +1,51 @@
 """
-Policy parser — escalation tables are loaded from registry.json at import time.
+IAM policy parser.
 
-To add a new escalation method: edit registry.json, not this file.
-The parser logic (_is_denied, _expand_not_action, etc.) never changes when
-the threat intelligence data changes — that is the point of the separation.
+Detects privilege escalation potential in a policy document by matching its
+effective permissions against the escalation registry, accounting for explicit
+Deny statements, NotAction expansion, permission boundaries, and SCPs.
+
+The escalation tables come from app.parsers.escalation_registry, which owns
+loading app/data/escalation_registry.json. To add or change a detection, edit
+that JSON — the parsing logic below (_is_denied, _expand_not_action, and the
+rest) is independent of the threat intelligence data, which is the point of
+keeping them separate.
 """
 
-import json
-from pathlib import Path
+from app.parsers.escalation_registry import (
+    ESCALATION_REGISTRY,
+    HARD_BYPASS_CONDITIONS,
+)
 
-_REGISTRY_PATH = Path(__file__).parent / "registry.json"
-
-with _REGISTRY_PATH.open() as _f:
-    _RAW = json.load(_f)
-
-# Build single-permission lookup: action_lower → method dict
+# Single-permission escalations: holding this one action is enough.
+# action -> method metadata
 _SINGLE_PERMISSION_ESCALATIONS: dict[str, dict] = {
-    m["permissions"][0]: {
-        "method_id":   m["method_id"],
-        "name":        m["name"],
-        "severity":    m["severity"],
-        "description": m["description"],
+    method["permissions"][0]: {
+        "method_id": method["method_id"],
+        "name": method["name"],
+        "severity": method["severity"],
+        "description": method["description"],
     }
-    for m in _RAW["escalation_methods"]
-    if m["type"] == "single"
+    for method in ESCALATION_REGISTRY.values()
+    if method["type"] == "single" and method["permissions"]
 }
 
-# Build multi-permission list: each entry has a frozenset of required actions
+# Combo escalations: every listed action must be held together.
 _MULTI_PERMISSION_ESCALATIONS: list[dict] = [
     {
-        "method_id":   m["method_id"],
-        "name":        m["name"],
-        "required":    set(m["permissions"]),
-        "severity":    m["severity"],
-        "description": m["description"],
+        "method_id": method["method_id"],
+        "name": method["name"],
+        "required": set(method["permissions"]),
+        "severity": method["severity"],
+        "description": method["description"],
     }
-    for m in _RAW["escalation_methods"]
-    if m["type"] == "multi"
+    for method in ESCALATION_REGISTRY.values()
+    if method["type"] == "multi"
 ]
 
-# Conditions that are hard for an attacker to bypass — presence downgrades severity
-_HARD_BYPASS_CONDITIONS: set[str] = set(_RAW["hard_bypass_conditions"])
+# Condition keys an attacker cannot readily satisfy. A grant guarded by one of
+# these is real but much harder to exploit, so its severity is downgraded.
+_HARD_BYPASS_CONDITIONS: set[str] = {condition.lower() for condition in HARD_BYPASS_CONDITIONS}
 
 
 # ── Public API ─────────────────────────────────────────────────────────────────

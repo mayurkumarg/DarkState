@@ -1,0 +1,12 @@
+# Normalise line endings so the repo is identical on Windows, macOS, and Linux.
+* text=auto eol=lf
+
+# Shell scripts must keep LF or they fail inside Linux containers.
+*.sh    text eol=lf
+Makefile text eol=lf
+
+# Binary assets
+*.png   binary
+*.ico   binary
+*.jpg   binary
+*.svg   text

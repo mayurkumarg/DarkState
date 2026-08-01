@@ -1,183 +1,119 @@
 """
-DarkState Backend - Production-Grade Security Analysis Engine.
-FastAPI application with comprehensive error handling, logging, and validation.
+DarkState backend — application entry point.
+
+A graph-based attack path reasoning engine for AWS IAM. Models an account as a
+directed graph of identities and permissions, then answers: who can reach
+administrative privilege, how much damage would each compromise cause, and what
+is the cheapest set of changes that closes those paths?
+
+Runs against LocalStack by default; the same code path serves real AWS when a
+user connects an account.
 """
 
 import logging
-import os
-from fastapi import FastAPI, Request, HTTPException
+from contextlib import asynccontextmanager
+
+from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
 
-# Initialize logging first
-from app.logging_config import logger_api, get_logger
+from app.api.router import api_router
+from app.api.routes import health
+from app.core.config import settings
+from app.core.errors import register_exception_handlers
+from app.core.logging import configure_logging
+from app.db import mongo
+from app.db.neo4j import neo4j_client
 
-# Then import everything else
-from app.routers import scenarios, cloud, graph, analysis, parsers, auth
-from app.database.neo4j_connection import neo4j_db, Neo4jConnectionError
+logger = logging.getLogger("darkstate.main")
 
-logger = get_logger("darkstate.main")
+DESCRIPTION = """
+Graph-based attack path reasoning for AWS IAM.
 
-# ── FastAPI Application Setup ──────────────────────────────────────────────────
+**Typical flow**
+
+1. `POST /api/cloud/collect` — read IAM state from LocalStack or AWS into a scenario,
+   or `POST /api/scenarios/samples/enterprise_attack/load` to use the bundled demo.
+2. `GET /api/analysis/summary` — dashboard rollup for the scenario.
+3. `GET /api/analysis/attack-paths/{username}` — how an identity reaches privilege.
+4. `GET /api/analysis/blast-radius/{username}` — what its compromise would cost.
+5. `GET /api/analysis/minimum-cut` — the cheapest complete fix.
+
+Errors share one shape: `{"error": {"code", "message", "details"}}`.
+"""
+
+
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    """Start-up and shut-down work."""
+    configure_logging()
+
+    logger.info("Starting DarkState backend (%s)", settings.environment)
+
+    problems = settings.validate_for_runtime()
+    if problems:
+        if settings.is_production:
+            # Refuse to serve production traffic with development secrets.
+            raise RuntimeError("Unsafe production configuration: " + "; ".join(problems))
+        for problem in problems:
+            logger.warning("Configuration warning: %s", problem)
+
+    # Dependencies are probed but never fatal — the API starts and reports the
+    # degraded dependency through /health/detailed rather than crash-looping.
+    if neo4j_client.is_connected():
+        logger.info("Neo4j ready (%s)", neo4j_client.server_version() or "version unknown")
+        neo4j_client.ensure_indexes()
+    else:
+        logger.warning(
+            "Neo4j is not reachable at %s — graph endpoints will return 503 until it is.",
+            settings.neo4j_uri,
+        )
+
+    if not mongo.is_connected():
+        logger.warning("MongoDB is not reachable — authentication endpoints will return 503.")
+
+    logger.info(
+        "Cloud provider: %s", "AWS" if settings.use_real_aws else f"LocalStack ({settings.localstack_url})"
+    )
+    logger.info("Backend ready")
+
+    yield
+
+    logger.info("Shutting down")
+    neo4j_client.close()
+    mongo.close()
+
 
 app = FastAPI(
     title="DarkState Security Engine",
-    description="Graph-based attack-path reasoning system for AWS IAM privilege escalation detection",
-    version="2.0.0",
-    swagger_ui_parameters={"syntaxHighlight": False},
+    description=DESCRIPTION,
+    version=health.API_VERSION,
+    lifespan=lifespan,
     docs_url="/docs",
     redoc_url="/redoc",
+    openapi_tags=[
+        {"name": "diagnostics", "description": "Health and readiness."},
+        {"name": "authentication", "description": "Accounts and AWS connection profiles."},
+        {"name": "scenarios", "description": "Create, inspect, and delete scenario subgraphs."},
+        {"name": "cloud", "description": "Collect IAM state from LocalStack or AWS."},
+        {"name": "graph", "description": "Graph data for visualisation."},
+        {"name": "analysis", "description": "Attack paths, blast radius, remediation."},
+        {"name": "policies", "description": "IAM policy parsing and the escalation registry."},
+    ],
 )
 
-# ── CORS Configuration ─────────────────────────────────────────────────────────
-
-_origins_env = os.getenv("ALLOWED_ORIGINS", "*")
-_allowed_origins = [o.strip() for o in _origins_env.split(",")] if _origins_env != "*" else ["*"]
-
+# CORS is restricted to the configured frontend origins. Credentials are only
+# allowed when the origin list is explicit — the wildcard plus credentials
+# combination is rejected by browsers anyway.
+_origins = settings.cors_origins
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=_allowed_origins,
-    allow_methods=["*"],
-    allow_headers=["*"],
-    allow_credentials=_origins_env != "*",
+    allow_origins=_origins,
+    allow_credentials="*" not in _origins,
+    allow_methods=["GET", "POST", "PUT", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type"],
 )
 
-# ── Global Error Handlers ──────────────────────────────────────────────────────
+register_exception_handlers(app)
 
-@app.exception_handler(RequestValidationError)
-async def validation_exception_handler(request: Request, exc: RequestValidationError):
-    """Handle Pydantic validation errors."""
-    logger.warning(f"Validation error on {request.url.path}: {exc}")
-    return JSONResponse(
-        status_code=400,
-        content={
-            "detail": "Invalid request format",
-            "errors": [
-                {"field": str(e.get("loc", "unknown")), "message": e.get("msg", "validation error")}
-                for e in exc.errors()
-            ]
-        }
-    )
-
-
-@app.exception_handler(Exception)
-async def general_exception_handler(request: Request, exc: Exception):
-    """Handle unexpected exceptions."""
-    logger.error(f"Unexpected error on {request.url.path}: {exc}", exc_info=True)
-    return JSONResponse(
-        status_code=500,
-        content={"detail": "Internal server error"}
-    )
-
-
-# ── Health & Diagnostics ──────────────────────────────────────────────────────
-
-@app.get("/", tags=["diagnostics"])
-def root():
-    """Health check endpoint."""
-    return {
-        "message": "DarkState Backend Running",
-        "version": "2.0.0",
-        "status": "operational"
-    }
-
-
-@app.get("/health", tags=["diagnostics"])
-def health_check():
-    """Detailed health check."""
-    neo4j_status = "connected" if neo4j_db.is_connected() else "disconnected"
-    return {
-        "status": "operational",
-        "neo4j": neo4j_status,
-        "timestamp": __import__("datetime").datetime.utcnow().isoformat()
-    }
-
-
-@app.get("/test-neo4j", tags=["diagnostics"])
-def test_neo4j():
-    """Test Neo4j connection."""
-    try:
-        logger.info("Testing Neo4j connection")
-        query = "RETURN 'Neo4j Connected Successfully' AS message"
-        result = neo4j_db.run_query(query)
-        logger.info("Neo4j connection test passed")
-        return {"status": "success", "message": result[0]["message"] if result else "Connected"}
-    except Neo4jConnectionError as e:
-        logger.error(f"Neo4j connection test failed: {e}")
-        return {"status": "failed", "error": str(e)}, 503
-    except Exception as e:
-        logger.error(f"Unexpected error in Neo4j test: {e}")
-        return {"status": "error", "error": str(e)}, 500
-
-
-# ── Router Registration ────────────────────────────────────────────────────────
-
-app.include_router(auth.router, tags=["authentication"])
-app.include_router(auth.router, prefix="/api", tags=["authentication"])
-app.include_router(cloud.router, tags=["cloud"])
-app.include_router(scenarios.router, tags=["scenarios"])
-app.include_router(graph.router, tags=["graph"])
-app.include_router(analysis.router, tags=["analysis"])
-app.include_router(parsers.router, tags=["parsers"])
-
-
-# ── List Scenarios (kept in main for backwards compatibility) ────────────────
-
-@app.get("/scenarios", tags=["scenarios"])
-def list_scenarios():
-    """List all scenarios with metadata."""
-    try:
-        logger.debug("Listing all scenarios")
-        query = """
-        MATCH (s:Scenario)
-        OPTIONAL MATCH (s)-[:CONTAINS]->(n)
-        OPTIONAL MATCH (s)-[:CONTAINS]->(a)-[r]->(b)
-        WITH s, COUNT(DISTINCT n) AS nodeCount, COUNT(r) AS relCount
-        RETURN s.name AS name, nodeCount AS nodes, relCount AS relationships
-        ORDER BY s.name
-        """
-        res = neo4j_db.run_query(query)
-        logger.info(f"Listed {len(res)} scenarios")
-        return {"value": res}
-    except Neo4jConnectionError as e:
-        logger.error(f"Neo4j error in list_scenarios: {e}")
-        raise HTTPException(status_code=503, detail="Database connection failed")
-    except Exception as e:
-        logger.error(f"Error listing scenarios: {e}")
-        raise HTTPException(status_code=500, detail="Internal server error")
-
-
-# ── Startup/Shutdown ──────────────────────────────────────────────────────────
-
-@app.on_event("startup")
-async def startup_event():
-    """Run on application startup."""
-    logger.info("=" * 60)
-    logger.info("DarkState Backend Starting...")
-    logger.info("=" * 60)
-    
-    # Verify Neo4j connection
-    if neo4j_db.is_connected():
-        logger.info("Neo4j connection verified")
-        try:
-            info = neo4j_db.get_server_info()
-            if info:
-                logger.info(f"Neo4j server: {info}")
-        except:
-            pass
-    else:
-        logger.error("Neo4j connection failed - some features may not work")
-    
-    logger.info("=" * 60)
-    logger.info("Backend ready to accept requests")
-    logger.info("=" * 60)
-
-
-@app.on_event("shutdown")
-async def shutdown_event():
-    """Run on application shutdown."""
-    logger.info("Shutting down DarkState Backend...")
-    neo4j_db.close()
-    logger.info("Goodbye!")
-
+app.include_router(health.router)
+app.include_router(api_router)
