@@ -7,15 +7,17 @@ import { useScenario } from "../context/ScenarioContext";
 
 const NAV_SECTIONS = [
   {
-    label: "Overview",
+    label: "Posture",
     items: [
-      { to: "/", label: "Dashboard", icon: "▤", end: true },
-      { to: "/graph", label: "Graph", icon: "◈" },
+      { to: "/", label: "Overview", icon: "▤", end: true },
+      { to: "/findings", label: "Findings", icon: "⚠" },
+      { to: "/compliance", label: "Compliance", icon: "✓" },
     ],
   },
   {
     label: "Analysis",
     items: [
+      { to: "/graph", label: "Graph", icon: "◈" },
       { to: "/attack-paths", label: "Attack Paths", icon: "⇢" },
       { to: "/blast-radius", label: "Blast Radius", icon: "◉" },
       { to: "/remediation", label: "Remediation", icon: "✂" },
@@ -26,6 +28,7 @@ const NAV_SECTIONS = [
     label: "Tools",
     items: [
       { to: "/policy", label: "Policy Parser", icon: "⌗" },
+      { to: "/reports", label: "Reports", icon: "▦" },
       { to: "/aws-setup", label: "Cloud Source", icon: "☁" },
     ],
   },
@@ -147,6 +150,21 @@ export default function AppShell({ children }) {
             </div>
           ))}
         </nav>
+
+        <button
+          className="palette-hint"
+          onClick={() =>
+            window.dispatchEvent(
+              new KeyboardEvent("keydown", { key: "k", ctrlKey: true, bubbles: true })
+            )
+          }
+        >
+          <span>Search everything</span>
+          <span className="palette-hint-keys">
+            <kbd>ctrl</kbd>
+            <kbd>k</kbd>
+          </span>
+        </button>
 
         <ScenarioPicker />
         <AccountPanel />

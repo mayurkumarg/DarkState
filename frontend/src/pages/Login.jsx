@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import PasswordInput from "../components/PasswordInput";
 import { Alert, Button, Field } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { errorMessage } from "../lib/format";
@@ -49,9 +50,7 @@ export default function Login() {
         </Field>
 
         <Field label="Password">
-          <input
-            className="input"
-            type="password"
+          <PasswordInput
             value={password}
             onChange={(event) => setPassword(event.target.value)}
             autoComplete="current-password"

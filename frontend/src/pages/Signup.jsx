@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Link } from "react-router-dom";
 
+import PasswordInput from "../components/PasswordInput";
 import { Alert, Button, Field } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
 import { errorMessage } from "../lib/format";
@@ -69,12 +70,11 @@ export default function Signup() {
           hint={`At least ${MIN_PASSWORD_LENGTH} characters.`}
           error={passwordTooShort ? `Use at least ${MIN_PASSWORD_LENGTH} characters.` : null}
         >
-          <input
-            className={`input${passwordTooShort ? " input-error" : ""}`}
-            type="password"
+          <PasswordInput
             value={form.password}
             onChange={update("password")}
             autoComplete="new-password"
+            invalid={passwordTooShort}
             required
           />
         </Field>

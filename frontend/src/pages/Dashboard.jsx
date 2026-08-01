@@ -1,21 +1,23 @@
 /**
- * Dashboard — the security posture of the active scenario at a glance, plus
- * the controls that get data into the graph in the first place.
+ * Dashboard — the security posture of an environment at a glance.
+ *
+ * Answers three questions in order: how are we doing, what should we fix first,
+ * and is it getting better? Everything below the fold is supporting detail.
  */
 
-import { useCallback, useState } from "react";
+import { useState } from "react";
 import { useNavigate } from "react-router-dom";
 
+import { CategoryBars, PostureGauge, SeverityBar, TrendChart } from "../components/charts";
+import { useToast } from "../components/Toast";
 import {
-  Alert,
+  Badge,
   Button,
   Card,
   EmptyState,
   ErrorState,
-  Field,
   Loading,
   PageHeader,
-  ScoreRing,
   StatCard,
 } from "../components/ui";
 import { useAuth } from "../context/AuthContext";
@@ -24,388 +26,268 @@ import * as api from "../lib/api";
 import { errorMessage, pluralise } from "../lib/format";
 import { useAsync } from "../lib/useAsync";
 
-const SAMPLE_JSON = `{
-  "scenario_name": "MyLab",
-  "nodes": [
-    { "type": "User", "name": "DevUser" },
-    { "type": "Role", "name": "DevRole" },
-    { "type": "Role", "name": "AdminRole" }
-  ],
-  "relationships": [
-    { "from": "DevUser", "to": "DevRole", "type": "CAN_ASSUME" },
-    { "from": "DevRole", "to": "AdminRole", "type": "CAN_ESCALATE", "method_id": 1 }
-  ]
-}`;
-
-function PostureSummary({ scenario }) {
-  const { data, error, loading, reload } = useAsync(
-    () => (scenario ? api.getSummary(scenario) : null),
-    [scenario]
-  );
-
-  if (!scenario) return null;
-  if (loading) return <Loading label="Computing security posture..." />;
-  if (error) return <ErrorState error={error} onRetry={reload} />;
-  if (!data) return null;
-
-  const { graph, riskiest_identities: riskiest, trust_loops, shadow_admins } = data;
+function Onboarding({ onLoadSample, onCollect, busy }) {
+  const samples = useAsync(() => api.listSamples(), []);
 
   return (
-    <>
-      <Card
-        title="Security posture"
-        subtitle={`Scenario: ${scenario}`}
-        actions={
-          <Button size="sm" onClick={reload}>
-            Refresh
+    <Card>
+      <EmptyState icon="◇" title="Start by loading an environment">
+        DarkState analyses an AWS account's IAM configuration as a graph. Load the bundled
+        LocalStack lab to see it working, or collect from a connected account.
+      </EmptyState>
+
+      <div className="onboarding-actions">
+        <Button variant="primary" onClick={onCollect} loading={busy === "collect"}>
+          Collect from LocalStack
+        </Button>
+
+        {(samples.data?.samples || []).map((sample) => (
+          <Button
+            key={sample.id}
+            onClick={() => onLoadSample(sample)}
+            loading={busy === `sample-${sample.id}`}
+          >
+            Load {sample.scenario_name}
           </Button>
-        }
-      >
-        <div className="score-display">
-          <ScoreRing
-            score={riskiest[0]?.score ?? 0}
-            level={data.overall_risk}
-            caption="worst identity"
-          />
-          <div style={{ flex: 1, minWidth: 260 }}>
-            <div style={{ fontSize: "var(--text-lg)", fontWeight: 600, marginBottom: 8 }}>
-              Overall risk: <span data-severity={data.overall_risk} style={{ color: "var(--severity)" }}>
-                {data.overall_risk}
-              </span>
-            </div>
-            <p className="text-secondary" style={{ margin: 0 }}>
-              {riskiest.length > 0 ? (
-                <>
-                  <strong>{riskiest[0].identity}</strong> is the most dangerous identity to lose,
-                  reaching {pluralise(riskiest[0].reachable_roles, "role")}
-                  {riskiest[0].closest_highpriv_role
-                    ? ` including ${riskiest[0].closest_highpriv_role}`
-                    : ""}
-                  . {data.critical_escalations} critical escalation
-                  {data.critical_escalations === 1 ? "" : "s"} exist in this account.
-                </>
-              ) : (
-                "No user in this scenario can reach another identity."
-              )}
-            </p>
-          </div>
-        </div>
-      </Card>
-
-      <div className="stat-grid">
-        <StatCard label="Identities" value={graph.users + graph.roles} hint={`${graph.users} users · ${graph.roles} roles`} />
-        <StatCard label="Resources" value={graph.resources} tone="low" />
-        <StatCard label="Trust edges" value={graph.can_assume_edges} tone="accent" />
-        <StatCard
-          label="Escalations"
-          value={graph.can_escalate_edges}
-          tone={graph.can_escalate_edges > 0 ? "critical" : "low"}
-        />
-        <StatCard
-          label="Trust loops"
-          value={trust_loops.count}
-          tone={trust_loops.count > 0 ? "high" : "low"}
-        />
-        <StatCard
-          label="Shadow admins"
-          value={shadow_admins.count}
-          tone={shadow_admins.count > 0 ? "high" : "low"}
-        />
+        ))}
       </div>
-
-      {riskiest.length > 0 && (
-        <Card title="Riskiest identities" subtitle="Ranked by blast radius score">
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Identity</th>
-                  <th className="num">Score</th>
-                  <th>Risk</th>
-                  <th className="num">Roles reached</th>
-                  <th>Nearest privileged role</th>
-                </tr>
-              </thead>
-              <tbody>
-                {riskiest.map((entry) => (
-                  <tr key={entry.identity}>
-                    <td className="mono">{entry.identity}</td>
-                    <td className="num">{entry.score}</td>
-                    <td>
-                      <span className="badge" data-severity={entry.risk_level}>
-                        {entry.risk_level}
-                      </span>
-                    </td>
-                    <td className="num">{entry.reachable_roles}</td>
-                    <td className="mono text-secondary">
-                      {entry.closest_highpriv_role || "—"}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        </Card>
-      )}
-    </>
+    </Card>
   );
 }
 
 export default function Dashboard() {
-  const { scenarios, selected, setSelected, reload } = useScenario();
+  const { selected, setSelected, reload: reloadScenarios } = useScenario();
   const { user } = useAuth();
   const navigate = useNavigate();
+  const toast = useToast();
 
-  const [notice, setNotice] = useState(null);
   const [busy, setBusy] = useState(null);
-  const [showBuilder, setShowBuilder] = useState(false);
-  const [jsonText, setJsonText] = useState("");
-  const [jsonError, setJsonError] = useState(null);
 
-  const samples = useAsync(() => api.listSamples(), []);
+  const posture = useAsync(() => (selected ? api.getPosture(selected) : null), [selected]);
+  const trend = useAsync(() => (selected ? api.getPostureTrend(selected) : null), [selected]);
 
-  const act = useCallback(
-    async (key, work, describe) => {
-      setBusy(key);
-      setNotice(null);
-      try {
-        const result = await work();
-        setNotice({ tone: "success", text: describe(result) });
-        await reload();
-        return result;
-      } catch (error) {
-        setNotice({ tone: "error", text: errorMessage(error) });
-        return null;
-      } finally {
-        setBusy(null);
-      }
-    },
-    [reload]
-  );
+  const run = async (key, work, describe) => {
+    setBusy(key);
+    try {
+      const result = await work();
+      toast.success(describe(result));
+      await reloadScenarios();
+      posture.reload();
+      return result;
+    } catch (error) {
+      toast.error(errorMessage(error));
+      return null;
+    } finally {
+      setBusy(null);
+    }
+  };
 
-  const handleLoadSample = (sample) =>
-    act(
-      `sample-${sample.id}`,
-      () => api.loadSample(sample.id),
-      (result) => {
-        setSelected(result.scenario_name);
-        return `Loaded "${result.scenario_name}" — ${result.nodes} nodes, ${result.total_relationships} relationships.`;
-      }
-    );
-
-  const handleCollect = () =>
-    act(
+  const collect = () =>
+    run(
       "collect",
       () => api.collectCloud(),
       (result) => {
         setSelected(result.scenario_name);
-        return (
-          `Collected from ${result.source} into "${result.scenario_name}" — ` +
-          `${result.users} users, ${result.roles} roles, ${result.can_assume_edges} trust edges, ` +
-          `${result.can_escalate_edges} escalation edges.`
-        );
+        return `Collected ${result.users} users and ${result.roles} roles into "${result.scenario_name}".`;
       }
     );
 
-  const handleBuild = () => {
-    let parsed;
-    try {
-      parsed = JSON.parse(jsonText);
-      setJsonError(null);
-    } catch (error) {
-      setJsonError(`Invalid JSON: ${error.message}`);
-      return;
-    }
-
-    return act(
-      "build",
-      () => api.buildScenario(parsed),
+  const loadSample = (sample) =>
+    run(
+      `sample-${sample.id}`,
+      () => api.loadSample(sample.id),
       (result) => {
         setSelected(result.scenario_name);
-        setJsonText("");
-        setShowBuilder(false);
-        return `Built "${result.scenario_name}" — ${result.nodes} nodes.`;
+        return `Loaded "${result.scenario_name}" — ${result.nodes} nodes.`;
       }
     );
-  };
 
-  const handleDelete = (name) => {
-    if (!window.confirm(`Delete scenario "${name}"? This cannot be undone.`)) return;
-    return act(`delete-${name}`, () => api.deleteScenario(name), () => `Deleted "${name}".`);
-  };
+  const snapshot = () =>
+    run(
+      "snapshot",
+      () => api.captureSnapshot(selected),
+      (result) => {
+        trend.reload();
+        return `Snapshot captured at ${result.score}/100 (grade ${result.grade}).`;
+      }
+    );
+
+  if (!selected) {
+    return (
+      <>
+        <PageHeader
+          title="Security overview"
+          description="Load an environment to begin analysis."
+        />
+        <Onboarding onLoadSample={loadSample} onCollect={collect} busy={busy} />
+      </>
+    );
+  }
+
+  const data = posture.data;
 
   return (
     <>
       <PageHeader
-        title="Dashboard"
-        description="Load IAM data into the graph, then use the analysis pages to find how an attacker would move through it."
+        title="Security overview"
+        description={`Posture assessment for ${selected}.`}
         actions={
-          <Button variant="primary" onClick={handleCollect} loading={busy === "collect"}>
-            Collect from {user?.aws_configured ? "AWS" : "LocalStack"}
-          </Button>
+          <>
+            <Button size="sm" onClick={snapshot} loading={busy === "snapshot"}>
+              Capture snapshot
+            </Button>
+            <Button size="sm" onClick={() => navigate("/reports")}>
+              Export report
+            </Button>
+            <Button
+              size="sm"
+              variant="primary"
+              onClick={collect}
+              loading={busy === "collect"}
+            >
+              Rescan {user?.aws_configured ? "AWS" : "LocalStack"}
+            </Button>
+          </>
         }
       />
 
-      {notice && (
-        <Alert tone={notice.tone} onDismiss={() => setNotice(null)}>
-          {notice.text}
-        </Alert>
-      )}
+      {posture.error && <ErrorState error={posture.error} onRetry={posture.reload} />}
+      {posture.loading && <Loading label="Assessing security posture..." />}
 
-      {!user?.aws_configured && (
-        <Alert tone="info">
-          Reading from the local LocalStack lab. To analyse a real account,{" "}
-          <button
-            className="btn btn-ghost btn-sm"
-            style={{ padding: 0, textDecoration: "underline" }}
-            onClick={() => navigate("/aws-setup")}
-          >
-            connect AWS credentials
-          </button>
-          .
-        </Alert>
-      )}
+      {data && !posture.loading && (
+        <>
+          {/* ── Headline ── */}
+          <Card className="posture-hero">
+            <PostureGauge
+              score={data.posture.score}
+              grade={data.posture.grade}
+              label={data.posture.grade_label}
+            />
 
-      <PostureSummary scenario={selected} />
+            <div className="posture-hero-body">
+              <h3 className="posture-headline">{data.posture.headline}</h3>
 
-      {!selected && (
-        <Card title="Get started">
-          <EmptyState icon="◇" title="No scenario selected">
-            Load a bundled sample below, or collect the LocalStack lab, then pick the scenario in
-            the sidebar to scope every analysis page to it.
-          </EmptyState>
-        </Card>
-      )}
+              <SeverityBar
+                counts={data.summary.by_severity}
+                total={data.summary.total}
+                onSelect={(level) => navigate(`/findings?severity=${level}`)}
+              />
 
-      {/* ── Samples ── */}
-      <Card
-        title="Sample scenarios"
-        subtitle="Pre-built graphs for demonstrating and verifying the analysis engine"
-      >
-        {samples.loading ? (
-          <Loading label="Loading samples..." />
-        ) : samples.error ? (
-          <ErrorState error={samples.error} onRetry={samples.reload} />
-        ) : (
-          <div className="grid-2">
-            {(samples.data?.samples || []).map((sample) => (
-              <div
-                key={sample.id}
-                className="card card-compact"
-                style={{ marginBottom: 0, background: "var(--surface-sunken)" }}
-              >
-                <div style={{ fontWeight: 600, marginBottom: 4 }}>{sample.scenario_name}</div>
-                <p className="text-sm text-secondary" style={{ margin: "0 0 12px" }}>
-                  {sample.description ||
-                    `${sample.nodes} nodes and ${sample.relationships} relationships.`}
-                </p>
-                <Button
-                  size="sm"
-                  onClick={() => handleLoadSample(sample)}
-                  loading={busy === `sample-${sample.id}`}
-                >
-                  Load scenario
+              <div className="posture-hero-actions">
+                <Button size="sm" onClick={() => navigate("/findings")}>
+                  View all {pluralise(data.summary.total, "finding")}
+                </Button>
+                <Button size="sm" onClick={() => navigate("/compliance")}>
+                  Compliance
                 </Button>
               </div>
-            ))}
-          </div>
-        )}
-      </Card>
+            </div>
+          </Card>
 
-      {/* ── Scenario list ── */}
-      <Card
-        title="Scenarios"
-        subtitle={`${scenarios.length} in the graph`}
-        actions={
-          <Button size="sm" onClick={() => setShowBuilder((open) => !open)}>
-            {showBuilder ? "Cancel" : "Build from JSON"}
-          </Button>
-        }
-      >
-        {showBuilder && (
-          <div style={{ marginBottom: "var(--space-4)" }}>
-            <Field
-              label="Scenario definition"
-              error={jsonError}
-              hint="Edge types: CAN_ASSUME, CAN_ESCALATE (with method_id), HAS_ACCESS. Every relationship endpoint must name a declared node."
-            >
-              <textarea
-                className={`textarea${jsonError ? " input-error" : ""}`}
-                value={jsonText}
-                onChange={(event) => {
-                  setJsonText(event.target.value);
-                  setJsonError(null);
-                }}
-                placeholder={SAMPLE_JSON}
-                spellCheck={false}
-              />
-            </Field>
-            <Button
-              variant="primary"
-              onClick={handleBuild}
-              loading={busy === "build"}
-              disabled={!jsonText.trim()}
-            >
-              Build scenario
-            </Button>
+          {/* ── Environment ── */}
+          <div className="stat-grid">
+            <StatCard
+              label="Identities"
+              value={(data.posture.graph.users || 0) + (data.posture.graph.roles || 0)}
+              hint={`${data.posture.graph.users || 0} users · ${data.posture.graph.roles || 0} roles`}
+            />
+            <StatCard label="Resources" value={data.posture.graph.resources || 0} tone="low" />
+            <StatCard
+              label="Escalation paths"
+              value={data.posture.graph.can_escalate_edges || 0}
+              tone={data.posture.graph.can_escalate_edges ? "critical" : "low"}
+              hint="privilege boundary bypasses"
+            />
+            <StatCard
+              label="Critical & reachable"
+              value={data.posture.critical_reachable}
+              tone={data.posture.critical_reachable ? "critical" : "low"}
+              hint="severe and exploitable today"
+            />
+            <StatCard
+              label="Affected entities"
+              value={data.summary.affected_entities}
+              tone="high"
+            />
           </div>
-        )}
 
-        {scenarios.length === 0 ? (
-          <EmptyState icon="◇" title="No scenarios yet">
-            Load a sample above or run a collection to populate the graph.
-          </EmptyState>
-        ) : (
-          <div className="table-wrap">
-            <table className="table">
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th className="num">Nodes</th>
-                  <th className="num">Relationships</th>
-                  <th style={{ width: 160 }}>Actions</th>
-                </tr>
-              </thead>
-              <tbody>
-                {scenarios.map((scenario) => (
-                  <tr key={scenario.name} className={selected === scenario.name ? "row-active" : ""}>
-                    <td>
-                      <span className="mono">{scenario.name}</span>
-                      {selected === scenario.name && (
-                        <span className="badge badge-accent" style={{ marginLeft: 8 }}>
-                          active
+          <div className="grid-2">
+            {/* ── Priorities ── */}
+            <Card
+              title="Fix these first"
+              subtitle="Ranked by severity and how reachable each identity is"
+              actions={
+                <Button size="sm" onClick={() => navigate("/findings")}>
+                  All findings
+                </Button>
+              }
+            >
+              {data.top_risks.length === 0 ? (
+                <EmptyState icon="✓" title="Nothing to fix">
+                  No findings were detected in this environment.
+                </EmptyState>
+              ) : (
+                <ol className="priority-list">
+                  {data.top_risks.map((finding) => (
+                    <li key={`${finding.rule_id}-${finding.entity}`}>
+                      <button
+                        className="priority-item"
+                        onClick={() =>
+                          navigate(`/findings?entity=${encodeURIComponent(finding.entity)}`)
+                        }
+                      >
+                        <span className="finding-band">{finding.priority_band}</span>
+                        <span className="priority-body">
+                          <span className="priority-title">{finding.title}</span>
+                          <span className="priority-sub">
+                            reachable by {pluralise(finding.reachable_by, "identity", "identities")}
+                            {finding.on_attack_path ? " · on an attack path" : ""}
+                          </span>
                         </span>
-                      )}
-                    </td>
-                    <td className="num">{scenario.nodes}</td>
-                    <td className="num">{scenario.relationships}</td>
-                    <td>
-                      <div className="flex gap-2">
-                        <Button
-                          size="sm"
-                          onClick={() =>
-                            setSelected(selected === scenario.name ? "" : scenario.name)
-                          }
-                        >
-                          {selected === scenario.name ? "Deselect" : "Select"}
-                        </Button>
-                        <Button
-                          size="sm"
-                          variant="danger"
-                          onClick={() => handleDelete(scenario.name)}
-                          loading={busy === `delete-${scenario.name}`}
-                        >
-                          Delete
-                        </Button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
+                        <Badge level={finding.severity} />
+                      </button>
+                    </li>
+                  ))}
+                </ol>
+              )}
+            </Card>
+
+            {/* ── Categories ── */}
+            <Card title="Posture by category" subtitle="Weakest area first">
+              <CategoryBars
+                categories={data.posture.categories}
+                onSelect={(category) =>
+                  navigate(`/findings?category=${encodeURIComponent(category)}`)
+                }
+              />
+            </Card>
           </div>
-        )}
-      </Card>
+
+          {/* ── Trend ── */}
+          <Card
+            title="Posture over time"
+            subtitle={trend.data?.message || "Capture snapshots to track progress"}
+            actions={
+              <Button size="sm" onClick={snapshot} loading={busy === "snapshot"}>
+                Capture snapshot
+              </Button>
+            }
+          >
+            <TrendChart points={trend.data?.points || []} />
+          </Card>
+
+          {data.collection_metadata?.unavailable?.length > 0 && (
+            <Card className="card-compact">
+              <p className="text-sm text-muted" style={{ margin: 0 }}>
+                Some checks could not run against this source:{" "}
+                {data.collection_metadata.unavailable.join(", ")}. LocalStack implements part of
+                the IAM API, so credential and password-policy findings may be incomplete here —
+                they run fully against a real AWS account.
+              </p>
+            </Card>
+          )}
+        </>
+      )}
     </>
   );
 }

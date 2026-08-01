@@ -207,6 +207,105 @@ export const computeDelta = (baseline, updated) =>
     })
   );
 
+/* ── Security findings ──────────────────────────────────────────────────── */
+
+export const getFindings = (scenarioName, filters = {}) =>
+  unwrap(
+    client.get(
+      `/findings${query({
+        scenario_name: scenarioName,
+        severity: filters.severity,
+        category: filters.category,
+        entity: filters.entity,
+        framework: filters.framework,
+        search: filters.search,
+        limit: filters.limit || 100,
+        offset: filters.offset || 0,
+      })}`
+    )
+  );
+
+export const getRuleCatalogue = () => unwrap(client.get("/findings/rules"));
+
+export const getRuleEntities = (ruleId, scenarioName) =>
+  unwrap(
+    client.get(
+      `/findings/${encodeURIComponent(ruleId)}/entities${query({ scenario_name: scenarioName })}`
+    )
+  );
+
+/* ── Posture ────────────────────────────────────────────────────────────── */
+
+export const getPosture = (scenarioName) =>
+  unwrap(client.get(`/posture${query({ scenario_name: scenarioName })}`));
+
+export const getPostureTrend = (scenarioName, limit = 30) =>
+  unwrap(client.get(`/posture/trend${query({ scenario_name: scenarioName, limit })}`));
+
+export const getPostureComparison = (scenarioName) =>
+  unwrap(client.get(`/posture/comparison${query({ scenario_name: scenarioName })}`));
+
+export const captureSnapshot = (scenarioName, label = "") =>
+  unwrap(client.post(`/snapshots${query({ scenario_name: scenarioName, label })}`));
+
+export const listSnapshots = (scenarioName, limit = 30) =>
+  unwrap(client.get(`/snapshots${query({ scenario_name: scenarioName, limit })}`));
+
+/* ── Compliance ─────────────────────────────────────────────────────────── */
+
+export const getCompliance = (scenarioName) =>
+  unwrap(client.get(`/compliance${query({ scenario_name: scenarioName })}`));
+
+/* ── Reports ────────────────────────────────────────────────────────────── */
+
+/** Absolute URL for a report export, for opening in a new tab or downloading. */
+export const reportUrl = (format, scenarioName, organisation = "") =>
+  `${BASE_URL}/api/reports/${format}${query({
+    scenario_name: scenarioName,
+    organisation,
+  })}`;
+
+/**
+ * Download a report.
+ *
+ * Reports are authenticated, so a plain link would 401 — the token lives in
+ * localStorage, not a cookie. Fetching as a blob keeps the Authorization
+ * header and lets the browser save the result.
+ */
+export async function downloadReport(format, scenarioName, organisation = "") {
+  const response = await client.get(
+    `/reports/${format}${query({ scenario_name: scenarioName, organisation })}`,
+    { responseType: "blob" }
+  );
+
+  const extension = format === "csv" ? "csv" : format === "json" ? "json" : "html";
+  const filename = `darkstate-${scenarioName || "all"}-report.${extension}`;
+  const href = URL.createObjectURL(new Blob([response.data]));
+
+  const link = document.createElement("a");
+  link.href = href;
+  link.download = filename;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  URL.revokeObjectURL(href);
+
+  return filename;
+}
+
+/* ── Search ─────────────────────────────────────────────────────────────── */
+
+export const search = (term, scenarioName, includeFindings = true) =>
+  unwrap(
+    client.get(
+      `/search${query({
+        q: term,
+        scenario_name: scenarioName,
+        include_findings: includeFindings,
+      })}`
+    )
+  );
+
 /* ── Policies ───────────────────────────────────────────────────────────── */
 
 export const parsePolicy = (policyDocument, permissionBoundary, scp) =>
