@@ -12,7 +12,6 @@ from app.core.errors import ValidationError
 from app.graph.model import EdgeType, NodeType
 from tests.conftest import build_graph
 
-
 # ── Blast radius ──────────────────────────────────────────────────────────────
 
 def test_blast_radius_scores_reachability(simple_graph):

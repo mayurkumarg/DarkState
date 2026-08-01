@@ -18,7 +18,6 @@ records themselves.
 """
 
 import heapq
-from typing import Optional
 
 from app.core.config import settings
 from app.graph.model import AttackGraph, NodeType, is_high_privilege
@@ -146,8 +145,8 @@ def _explain(
     score: int,
     principals: dict,
     exposed: dict,
-    nearest_role: Optional[str],
-    nearest_effort: Optional[int],
+    nearest_role: str | None,
+    nearest_effort: int | None,
 ) -> str:
     parts = [
         f"Compromising {username} exposes {len(principals)} identity(ies) "
@@ -164,7 +163,7 @@ def _explain(
     return " ".join(parts)
 
 
-def _empty(username: str, message: Optional[str] = None) -> dict:
+def _empty(username: str, message: str | None = None) -> dict:
     return {
         "identity": username,
         "identity_type": NodeType.USER,

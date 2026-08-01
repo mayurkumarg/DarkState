@@ -8,7 +8,7 @@ they reach MongoDB, so a database dump alone never yields usable credentials.
 import base64
 import hashlib
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 
 from cryptography.fernet import Fernet, InvalidToken
 from jose import JWTError, jwt
@@ -52,7 +52,7 @@ def verify_password(password: str, password_hash: str) -> bool:
 
 def create_access_token(user_id: str, tenant_id: str) -> str:
     """Issue a signed JWT carrying the user and tenant identity."""
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     payload = {
         "sub": user_id,
         "tenant_id": tenant_id,

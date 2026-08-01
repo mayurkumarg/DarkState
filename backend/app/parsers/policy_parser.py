@@ -318,9 +318,7 @@ def _is_denied(action_lower: str, denied_actions: set) -> bool:
     if "*" in denied_actions:
         return True
     service = action_lower.split(":")[0]
-    if f"{service}:*" in denied_actions:
-        return True
-    return False
+    return f"{service}:*" in denied_actions
 
 
 def _is_allowed_by(action_lower: str, allowed_set: set) -> bool:
@@ -333,9 +331,7 @@ def _is_allowed_by(action_lower: str, allowed_set: set) -> bool:
     if action_lower in allowed_set:
         return True
     service = action_lower.split(":")[0]
-    if f"{service}:*" in allowed_set:
-        return True
-    return False
+    return f"{service}:*" in allowed_set
 
 
 def _expand_not_action(not_action) -> tuple:
@@ -388,7 +384,7 @@ def _apply_condition_downgrade(severity: str, conditions_list: list) -> tuple:
     notes = []
     for conditions in conditions_list:
         for _operator, condition_block in conditions.items():
-            for key in condition_block.keys():
+            for key in condition_block:
                 if key.lower() in _HARD_BYPASS_CONDITIONS:
                     notes.append(
                         f"Gated by condition '{key}' — difficult for attacker to bypass; "

@@ -1,417 +1,283 @@
-# DarkState API Improvements Reference
+# API reference
 
-## Overview
-All 10 analysis endpoints now include:
-- ✓ Input validation
-- ✓ Error handling (400/503/500)
-- ✓ Comprehensive logging
-- ✓ Result caching (5 min TTL)
-- ✓ HTTP status codes
+Base URL `http://localhost:8000`. Everything except health lives under `/api`.
 
-## API Endpoints
+Interactive docs — with request and response schemas for every endpoint — are
+at `/docs` while the backend is running. This file is the narrative version.
 
-### 1. Attack Path Analysis
+## Conventions
+
+**Authentication.** All `/api` endpoints except signup and login require a
+bearer token:
+
 ```
-GET /attack-path/{username}
-Query parameters:
-  - scenario_name: str (optional)
-  - page_number: int (default 1, min 1)
-  - page_size: int (default 20, max 100)
-
-Response:
-  - paths: [attack paths from username to target roles]
-  - total_count: int
-  
-Error Codes:
-  400: Invalid username format
-  503: Database connection failed
-  500: Unexpected error
+Authorization: Bearer <token from /api/auth/login>
 ```
 
-### 2. Blast Radius
-```
-GET /blast-radius/{username}
-Query parameters:
-  - scenario_name: str (optional)
+**Scenario scoping.** Analysis endpoints accept `?scenario_name=<name>`.
+Omitting it analyses the whole graph, which is only useful when a single
+scenario is loaded.
 
-Response:
-  - nodes_at_risk: list
-  - blast_radius_score: float
+**Errors.** Every failure has the same shape:
 
-Error Codes:
-  400: Invalid username
-  503: Database unavailable
-  500: Server error
-```
-
-### 3. Minimum Cut Analysis
-```
-GET /minimum-cut
-Query parameters:
-  - target: str (required) - role name
-  - scenario_name: str (optional)
-
-Response:
-  - target: str
-  - attack_paths: int
-  - cuts_required: int
-  - total_cost: int
-  - cuts: [list of edges to cut]
-
-Error Codes:
-  400: Invalid target role
-  503: Database unavailable
-  500: Server error
-```
-
-### 4. Minimum Cut Comparison (NEW)
-```
-GET /minimum-cut-comparison
-Query parameters:
-  - target: str (required)
-  - baseline_scenario: str (required)
-  - updated_scenario: str (required)
-
-Response:
-  {
-    "baseline": {
-      "attack_paths": 5,
-      "cuts_required": 3,
-      "total_cost": 7
-    },
-    "updated": {
-      "attack_paths": 2,
-      "cuts_required": 1,
-      "total_cost": 2
-    },
-    "delta": {
-      "paths_eliminated": 3,
-      "cuts_reduced": 2,
-      "cost_reduced": 5,
-      "removed_cuts": [...],
-      "new_cuts": [...]
-    },
-    "assessment": {
-      "effective": true,
-      "summary": "Remediation reduced attack surface by 60%",
-      "recommendation": "Priority: Cost-effective (5 unit savings)"
-    }
-  }
-
-Error Codes:
-  400: Invalid scenario names or target
-  503: Database unavailable
-  500: Server error
-```
-
-### 5. Cut Recommendations (NEW)
-```
-GET /cut-recommendations
-Query parameters:
-  - target: str (required)
-  - group_by: str ("severity", "cost", or "type")
-  - scenario_name: str (optional)
-
-Response:
-  {
-    "group1": {
-      "cuts": [list of edges],
-      "count": 5,
-      "total_cost": 3,
-      "priority": 1.0,
-      "estimated_effort": "low"
-    },
-    "group2": {...}
-  }
-
-Error Codes:
-  400: Invalid group_by value
-  503: Database unavailable
-  500: Server error
-```
-
-### 6. Trust Loops
-```
-GET /trust-loops
-Query parameters:
-  - scenario_name: str (optional)
-
-Response:
-  - loops: [circular trust chains]
-  - count: int
-
-Error Codes:
-  503: Database unavailable
-  500: Server error
-```
-
-### 7. Shadow Admin Detection
-```
-GET /shadow-admins
-Query parameters:
-  - scenario_name: str (optional)
-
-Response:
-  - shadow_admins: [roles with admin privileges]
-  - count: int
-
-Error Codes:
-  503: Database unavailable
-  500: Server error
-```
-
-### 8. Pareto Remediation
-```
-GET /pareto-remediation
-Query parameters:
-  - scenario_name: str (optional)
-
-Response:
-  - pareto_optimal: [remediation options]
-
-Error Codes:
-  503: Database unavailable
-  500: Server error
-```
-
-### 9. Simulation (What-If Analysis)
-```
-POST /simulate
-Body:
-  {
-    "scenario_name": "string",
-    "permission_changes": [
-      {
-        "principal": "string",
-        "action": "grant|revoke",
-        "resource": "string"
-      }
-    ]
-  }
-
-Response:
-  - before_attack_paths: int
-  - after_attack_paths: int
-  - impact: int
-  
-Error Codes:
-  400: Invalid permission changes
-  503: Database unavailable
-  500: Server error
-```
-
-### 10. Delta Analysis
-```
-POST /delta
-Body:
-  {
-    "baseline_scenario": "string",
-    "updated_scenario": "string"
-  }
-
-Response:
-  - added_nodes: list
-  - removed_nodes: list
-  - added_edges: list
-  - removed_edges: list
-  - impact_summary: string
-
-Error Codes:
-  400: Invalid scenarios
-  503: Database unavailable
-  500: Server error
-```
-
-## Health Check Endpoints
-
-### Application Health
-```
-GET /
-Response:
-  {
-    "message": "DarkState API v1",
-    "status": "running"
-  }
-```
-
-### Detailed Health
-```
-GET /health
-Response:
-  {
-    "status": "healthy",
-    "timestamp": "2024-01-15T10:30:00Z",
-    "neo4j": {
-      "connected": true,
-      "version": "5.x.x"
-    }
-  }
-```
-
-### Neo4j Test
-```
-GET /test-neo4j
-Response:
-  {
-    "neo4j": {
-      "status": "connected",
-      "server": "Neo4j/5.x.x",
-      "database": "neo4j"
-    }
-  }
-```
-
-## Error Response Format
-
-### Validation Error (400)
 ```json
 {
-  "detail": "Invalid scenario name: contains invalid characters"
+  "error": {
+    "code": "validation_error",
+    "message": "Request body failed validation",
+    "details": [{ "field": "page_size", "message": "must be <= 100" }]
+  }
 }
 ```
 
-### Connection Error (503)
+| Status | `code` | Meaning |
+|---|---|---|
+| 400 | `validation_error` | malformed request or failed validation |
+| 401 | `unauthorized` | missing, malformed, or expired token |
+| 404 | `not_found` | no such scenario, connection, or route |
+| 409 | `conflict` | duplicate — an email already registered |
+| 502 | `cloud_error` | LocalStack or AWS rejected a call |
+| 503 | `graph_unavailable` / `user_store_unavailable` | a database is unreachable |
+| 500 | `internal_error` | unexpected; details are logged, never returned |
+
+---
+
+## Health
+
+### `GET /`
+Service banner and version.
+
+### `GET /health`
+Liveness. Touches no dependency — safe for a container probe.
+
+### `GET /health/detailed`
+Readiness. Reports Neo4j, MongoDB, the cloud provider, and the cache. Always
+returns 200 so a degraded dependency is visible in the payload rather than
+collapsing into an opaque failure.
+
 ```json
 {
-  "detail": "Database connection failed after 3 retries"
+  "status": "operational",
+  "degraded": [],
+  "dependencies": {
+    "neo4j": { "connected": true, "version": "5.26.0" },
+    "mongodb": { "connected": true },
+    "cloud_provider": { "reachable": true, "mode": "localstack" },
+    "cache": { "enabled": false }
+  }
 }
 ```
 
-### Server Error (500)
-```json
-{
-  "detail": "Internal server error"
-}
-```
-
-## Validation Rules
-
-### Identifiers (usernames, role names, etc.)
-- Pattern: `^[a-zA-Z0-9_\-.]+$`
-- Max length: 256 characters
-- No leading/trailing whitespace
-- Examples: `AdminRole`, `user-prod_123`, `role.production`
-
-### Scenario Names
-- Pattern: `^[a-zA-Z0-9_\-.]+$`
-- Max length: 256 characters
-- Examples: `Baseline`, `Post-Remediation`, `prod_2024_01`
-
-### Pagination
-- page_number: 1-based, minimum 1
-- page_size: 1-100, default 20
-
-## Caching Behavior
-
-- All GET endpoints cache results for 5 minutes
-- POST endpoints (mutations) bypass cache
-- Cache is automatically invalidated when:
-  - Scenario is created/updated/deleted
-  - User explicitly requests cache clear
-- Cache keys are stable (same params = same key)
-- Redis unavailability does not break app
-
-## Rate Limiting
-
-Currently: No rate limiting implemented
-Recommended for production:
-- 100 requests per minute per IP
-- 1000 requests per minute per authenticated user
-- Burst allowance: +50% for 10 seconds
+---
 
 ## Authentication
 
-All endpoints except `/`, `/health`, `/docs` require:
-```
-Authorization: Bearer <JWT_TOKEN>
-```
+| Method | Path | Purpose |
+|---|---|---|
+| `POST` | `/api/auth/signup` | create an account, returns a token |
+| `POST` | `/api/auth/login` | exchange credentials for a token |
+| `GET` | `/api/auth/me` | current profile |
+| `GET` | `/api/auth/aws-connections` | saved AWS profiles, secrets redacted |
+| `POST` | `/api/auth/aws-credentials` | verify against STS, then store encrypted |
+| `POST` | `/api/auth/aws-connections/{id}/activate` | switch active account |
+| `DELETE` | `/api/auth/aws-connections/{id}` | remove one profile |
+| `DELETE` | `/api/auth/aws-credentials` | remove all profiles |
 
-Obtain token via:
-```
-POST /api/auth/login
-Body: { "email": "user@example.com", "password": "..." }
-Response: { "token": "..." }
-```
-
-## Example Workflows
-
-### 1. Scenario Comparison Workflow
 ```bash
-# 1. Create baseline scenario
-curl -X POST http://localhost:8000/api/scenario/build \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"scenario_name": "Baseline", "nodes": [...], "relationships": [...]}'
-
-# 2. Create updated scenario (after remediation)
-curl -X POST http://localhost:8000/api/scenario/build \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{"scenario_name": "PostRemediation", "nodes": [...], "relationships": [...]}'
-
-# 3. Compare min cuts
-curl http://localhost:8000/api/analysis/minimum-cut-comparison \
-  -H "Authorization: Bearer $TOKEN" \
-  '?target=AdminRole&baseline_scenario=Baseline&updated_scenario=PostRemediation'
-
-# 4. Get recommendations
-curl http://localhost:8000/api/analysis/cut-recommendations \
-  -H "Authorization: Bearer $TOKEN" \
-  '?target=AdminRole&group_by=severity&scenario_name=Baseline'
+curl -X POST http://localhost:8000/api/auth/signup \
+  -H 'Content-Type: application/json' \
+  -d '{"email":"analyst@example.com","password":"a-strong-password","name":"Analyst"}'
 ```
 
-### 2. What-If Analysis Workflow
-```bash
-# 1. Get current attack paths
-curl http://localhost:8000/api/analysis/attack-path/ServiceAccount \
-  -H "Authorization: Bearer $TOKEN" \
-  '?scenario_name=Production'
+Passwords must be at least 8 characters. Secret access keys are Fernet-encrypted
+before storage and never returned.
 
-# 2. Simulate permission change
-curl -X POST http://localhost:8000/api/analysis/simulate \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "scenario_name": "Production",
-    "permission_changes": [
-      {
-        "principal": "ServiceAccount",
-        "action": "revoke",
-        "resource": "arn:aws:iam::123456789:role/AdminRole"
-      }
+---
+
+## Scenarios
+
+A scenario is a named, isolated subgraph. Multiple accounts — or before/after
+snapshots of one account — coexist in a single Neo4j instance without
+interfering.
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/scenarios` | list scenarios with node and edge counts |
+| `GET` | `/api/scenarios/samples` | bundled sample scenarios |
+| `POST` | `/api/scenarios/samples/{id}/load` | build a sample into the graph |
+| `POST` | `/api/scenarios` | build from a JSON definition |
+| `GET` | `/api/scenarios/{name}` | full contents |
+| `DELETE` | `/api/scenarios/{name}` | delete it and everything it contains |
+
+Building is idempotent: rebuilding an existing scenario replaces it rather than
+accumulating duplicate relationships.
+
+```json
+{
+  "scenario_name": "MyLab",
+  "nodes": [
+    { "type": "User", "name": "DevUser" },
+    { "type": "Role", "name": "DevRole" },
+    { "type": "Role", "name": "AdminRole" },
+    { "type": "Resource", "name": "prod-bucket", "resource_type": "S3Bucket" }
+  ],
+  "relationships": [
+    { "from": "DevUser", "to": "DevRole", "type": "CAN_ASSUME" },
+    { "from": "DevRole", "to": "AdminRole", "type": "CAN_ESCALATE", "method_id": 1 },
+    { "from": "AdminRole", "to": "prod-bucket", "type": "HAS_ACCESS" }
+  ]
+}
+```
+
+Node types are `User`, `Role`, `Resource`. Edge types are `CAN_ASSUME`,
+`CAN_ESCALATE` (with a `method_id` from the registry), and `HAS_ACCESS`.
+
+Every relationship endpoint must name a node declared in the same payload —
+dangling references are rejected with a 400 rather than silently producing an
+edge-less graph.
+
+---
+
+## Cloud collection
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/cloud/status` | is the IAM endpoint reachable, and which one is it |
+| `GET` | `/api/cloud/identities` | list users and roles without building the graph |
+| `POST` | `/api/cloud/collect` | full pipeline: read IAM, build the graph |
+
+Collection reads from LocalStack unless the caller has connected a real AWS
+account, in which case their stored credentials are used. Without an explicit
+`?scenario_name=`, the scenario is named after the source — `LocalStackLab`, or
+`AWS-<account-id>` — so two accounts never overwrite each other.
+
+```json
+{
+  "status": "collected",
+  "scenario_name": "LocalStackLab",
+  "source": "localstack",
+  "users": 5, "roles": 9, "resources": 6,
+  "can_assume_edges": 11, "can_escalate_edges": 4, "has_access_edges": 14
+}
+```
+
+---
+
+## Analysis
+
+### `GET /api/analysis/summary`
+Everything the dashboard needs in one call: graph counts, the five riskiest
+identities, trust-loop and shadow-admin counts, and an overall risk grade.
+
+### `GET /api/analysis/attack-paths/{username}`
+
+| Parameter | Default | Purpose |
+|---|---|---|
+| `scenario_name` | — | scope to a scenario |
+| `target_node` | any | restrict to one target role |
+| `page`, `page_size` | 1, 20 | pagination; `page_size` caps at 100 |
+
+Returns one cheapest path per reachable role, ordered by attacker effort. Each
+step carries its edge type, the escalation method used, the permissions it
+needs, and a plain-language explanation.
+
+```json
+{
+  "username": "DevUser",
+  "total_paths": 3,
+  "risk_level": "CRITICAL",
+  "escalation_paths": 1,
+  "paths": [{
+    "target": "AdminRole",
+    "path": ["DevUser", "DevRole", "SupportRole", "AdminRole"],
+    "hops": 3,
+    "effort_score": 4,
+    "risk": "CRITICAL",
+    "uses_escalation": true,
+    "steps": [{
+      "from": "SupportRole", "to": "AdminRole",
+      "type": "CAN_ESCALATE",
+      "method_name": "Create new policy version",
+      "permissions": ["iam:createpolicyversion"],
+      "severity": "CRITICAL",
+      "explanation": "SupportRole escalates to AdminRole via Create new policy version"
+    }]
+  }]
+}
+```
+
+### `GET /api/analysis/blast-radius/{username}`
+0-100 score with its component breakdown, the identities and resources
+reachable, and the nearest privileged role.
+
+### `GET /api/analysis/minimum-cut`
+`?target=AdminRole` — the cheapest complete set of IAM changes that severs every
+user from the target. Each entry carries a runnable `aws_fix` command.
+
+### `GET /api/analysis/cut-recommendations`
+The same cut, grouped into work queues. `?group_by=severity|cost|type`.
+
+### `GET /api/analysis/pareto-remediation`
+Individual changes ranked by risk reduction against operational disruption,
+plus three named operating points: `aggressive`, `balanced`, `conservative`.
+
+### `GET /api/analysis/trust-loops`
+Strongly connected components — identities that mutually grant each other
+access, with the external identities that can enter each cycle.
+
+### `GET /api/analysis/shadow-admins`
+Identities with administrative influence but no administrative naming, ranked
+by eigenvector centrality on the reversed graph.
+
+### `POST /api/analysis/simulate`
+Measures the attack surface a proposed relationship would add. Runs entirely in
+memory — the stored graph is never modified.
+
+```json
+{ "from": "DevUser", "to": "AdminRole", "type": "CAN_ASSUME", "scenario_name": "MyLab" }
+```
+
+### `POST /api/analysis/delta`
+Diffs two scenarios by *who can reach which privileged role*, rather than by
+path strings — path text churns whenever an intermediate role is renamed, which
+produced large diffs for changes that altered no real access.
+
+### `GET /api/analysis/minimum-cut-comparison`
+`?baseline_scenario=&updated_scenario=&target=` — whether a remediation actually
+shrank the required fix. Useful as a CI gate.
+
+---
+
+## Graph
+
+| Method | Path | Purpose |
+|---|---|---|
+| `GET` | `/api/graph` | nodes and edges for visualisation; `?limit=` caps at 5000 |
+| `GET` | `/api/graph/stats` | counts by node and edge type |
+| `DELETE` | `/api/graph/clear` | delete everything — authenticated, irreversible |
+
+---
+
+## Policies
+
+### `POST /api/policies/parse`
+Analyses an IAM policy against the escalation registry, accounting for explicit
+`Deny`, `NotAction` expansion, and — when supplied — the permission boundary and
+SCP that constrain its effective grants.
+
+```json
+{
+  "policy_document": {
+    "Version": "2012-10-17",
+    "Statement": [
+      { "Effect": "Allow", "Action": ["iam:CreatePolicyVersion"], "Resource": "*" }
     ]
-  }'
-
-# 3. Compare before/after
-# (repeat attack-path query to see difference)
+  },
+  "permission_boundary": null,
+  "scp": null
+}
 ```
 
-## Common Issues & Solutions
-
-### Issue: "Invalid scenario name"
-**Solution**: Check scenario name contains only alphanumeric, dash, underscore, or dot
-
-### Issue: "Database connection failed"
-**Solution**: Verify Neo4j is running: `docker-compose ps`
-
-### Issue: "Not authenticated"
-**Solution**: Include Authorization header with valid JWT token
-
-### Issue: 500 errors in logs
-**Solution**: Check application logs: `docker-compose logs backend | grep ERROR`
-
-## Performance Tips
-
-1. Use pagination for large results
-2. Filter by scenario_name when possible
-3. Cache results locally on client (5 min expiry)
-4. Batch requests using a task queue for bulk analysis
-5. Monitor slow queries: `/api/graph/stats`
-
-## API Documentation
-
-Full interactive documentation available at:
-```
-http://localhost:8000/docs        # Swagger UI
-http://localhost:8000/redoc       # ReDoc
-```
+### `GET /api/policies/escalation-methods`
+All 28 detected techniques with their permissions, severity, effort score, and
+remediation command.

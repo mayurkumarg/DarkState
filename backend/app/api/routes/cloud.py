@@ -9,7 +9,7 @@ land in the same subgraph.
 
 import logging
 import re
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastapi import APIRouter, Query
 
@@ -27,7 +27,7 @@ router = APIRouter(prefix="/cloud", tags=["cloud"])
 LOCALSTACK_SCENARIO = "LocalStackLab"
 
 
-def _collector_for(user_id: str) -> tuple[CloudCollector, Optional[dict]]:
+def _collector_for(user_id: str) -> tuple[CloudCollector, dict | None]:
     """Build the collector matching the user's active connection."""
     credentials = user_service.get_active_credentials(user_id)
 
@@ -46,7 +46,7 @@ def _collector_for(user_id: str) -> tuple[CloudCollector, Optional[dict]]:
     )
 
 
-def _default_scenario_name(credentials: Optional[dict]) -> str:
+def _default_scenario_name(credentials: dict | None) -> str:
     """
     Derive a scenario name that identifies where the data came from.
 
@@ -97,7 +97,7 @@ def list_identities(user: CurrentUser) -> dict:
 def collect(
     user: CurrentUser,
     scenario_name: Annotated[
-        Optional[str],
+        str | None,
         Query(description="Target scenario. Defaults to a name derived from the source account."),
     ] = None,
 ) -> dict:

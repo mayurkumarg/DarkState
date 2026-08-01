@@ -1,6 +1,6 @@
 """Health and diagnostics endpoints."""
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from fastapi import APIRouter
 
@@ -29,7 +29,7 @@ def root() -> dict:
 @router.get("/health", summary="Liveness check")
 def health() -> dict:
     """Cheap liveness probe — does not touch any dependency."""
-    return {"status": "ok", "timestamp": datetime.now(timezone.utc).isoformat()}
+    return {"status": "ok", "timestamp": datetime.now(UTC).isoformat()}
 
 
 @router.get("/health/detailed", summary="Dependency readiness")
@@ -70,5 +70,5 @@ def detailed_health() -> dict:
             "methods": len(ESCALATION_REGISTRY),
         },
         "dependencies": dependencies,
-        "timestamp": datetime.now(timezone.utc).isoformat(),
+        "timestamp": datetime.now(UTC).isoformat(),
     }

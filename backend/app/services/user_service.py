@@ -9,8 +9,7 @@ them.
 
 import logging
 import uuid
-from datetime import datetime, timezone
-from typing import Optional
+from datetime import UTC, datetime
 
 from pymongo.errors import DuplicateKeyError, PyMongoError, ServerSelectionTimeoutError
 
@@ -40,7 +39,7 @@ def _users():
 
 
 def _now() -> str:
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 
 # ── Accounts ──────────────────────────────────────────────────────────────────
@@ -67,8 +66,8 @@ def register(email: str, password: str, name: str = "") -> dict:
                 "active_connection_id": "",
             }
         )
-    except DuplicateKeyError:
-        raise ConflictError("That email address is already registered")
+    except DuplicateKeyError as exc:
+        raise ConflictError("That email address is already registered") from exc
     except ServerSelectionTimeoutError as exc:
         raise UserStoreError("Cannot reach the user database") from exc
 
@@ -121,7 +120,7 @@ def public_profile(user: dict) -> dict:
 
 # ── AWS connection profiles ───────────────────────────────────────────────────
 
-def _active_connection(user: dict) -> Optional[dict]:
+def _active_connection(user: dict) -> dict | None:
     active_id = user.get("active_connection_id", "")
     return next(
         (conn for conn in user.get("aws_connections", []) if conn.get("id") == active_id), None
@@ -243,7 +242,7 @@ def delete_all_connections(user_id: str) -> dict:
     return {"status": "all AWS credentials removed"}
 
 
-def get_active_credentials(user_id: str) -> Optional[dict]:
+def get_active_credentials(user_id: str) -> dict | None:
     """
     Decrypted credentials for the user's active AWS connection.
 

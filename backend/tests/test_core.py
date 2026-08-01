@@ -15,8 +15,8 @@ from app.core.security import (
 from app.core.validation import (
     validate_email,
     validate_identifier,
-    validate_password,
     validate_pagination,
+    validate_password,
     validate_policy_document,
     validate_scenario_request,
 )
@@ -28,7 +28,6 @@ from app.parsers.escalation_registry import (
     methods_for_permission,
 )
 from tests.conftest import build_graph
-
 
 # ── Validation ────────────────────────────────────────────────────────────────
 

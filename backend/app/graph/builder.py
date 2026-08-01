@@ -15,7 +15,7 @@ Scenario isolation is maintained two ways, and both matter:
 """
 
 import logging
-from typing import Iterable, Optional
+from collections.abc import Iterable
 
 from app.db.neo4j import neo4j_client
 from app.graph.model import EdgeType, NodeType
@@ -72,7 +72,7 @@ class GraphBuilder:
 
     # ── Nodes ─────────────────────────────────────────────────────────────────
 
-    def upsert_nodes(self, nodes: Iterable[dict], scenario: Optional[str] = None) -> int:
+    def upsert_nodes(self, nodes: Iterable[dict], scenario: str | None = None) -> int:
         """
         Create or update many nodes at once.
 
@@ -112,7 +112,7 @@ class GraphBuilder:
 
     # ── Relationships ─────────────────────────────────────────────────────────
 
-    def create_assume_edges(self, pairs: Iterable[tuple[str, str]], scenario: Optional[str]) -> int:
+    def create_assume_edges(self, pairs: Iterable[tuple[str, str]], scenario: str | None) -> int:
         """Create CAN_ASSUME edges in bulk."""
         rows = [{"source": source, "target": target} for source, target in pairs]
         if not rows:
@@ -129,7 +129,7 @@ class GraphBuilder:
 
         return len(rows)
 
-    def create_escalation_edges(self, edges: Iterable[dict], scenario: Optional[str]) -> int:
+    def create_escalation_edges(self, edges: Iterable[dict], scenario: str | None) -> int:
         """
         Create CAN_ESCALATE edges in bulk.
 
@@ -169,7 +169,7 @@ class GraphBuilder:
 
         return len(rows)
 
-    def create_access_edges(self, pairs: Iterable[tuple[str, str]], scenario: Optional[str]) -> int:
+    def create_access_edges(self, pairs: Iterable[tuple[str, str]], scenario: str | None) -> int:
         """Create HAS_ACCESS edges from principals to resources in bulk."""
         rows = [{"source": source, "target": target} for source, target in pairs]
         if not rows:
@@ -186,7 +186,7 @@ class GraphBuilder:
 
         return len(rows)
 
-    def create_edges(self, relationships: Iterable[dict], scenario: Optional[str]) -> dict:
+    def create_edges(self, relationships: Iterable[dict], scenario: str | None) -> dict:
         """Route a mixed list of relationship dicts to the right bulk writer."""
         assume, escalate, access = [], [], []
 

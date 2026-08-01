@@ -25,9 +25,8 @@ Metric note
     actually severed* is polynomial and measures the outcome teams care about.
 """
 
-from typing import Optional
 
-from app.graph.model import AttackGraph, EdgeType
+from app.graph.model import AttackGraph
 from app.parsers.escalation_registry import get_method
 
 ESCALATE_COST = 1
@@ -38,7 +37,7 @@ ASSUME_COST = 3
 MAX_CANDIDATES = 400
 
 
-def _exposed_users(graph: AttackGraph, target: str, blocked: Optional[tuple[str, str]] = None) -> set[str]:
+def _exposed_users(graph: AttackGraph, target: str, blocked: tuple[str, str] | None = None) -> set[str]:
     """Users that can reach `target`, optionally with one edge removed."""
     exposed = set()
     for user in graph.users:
@@ -51,7 +50,7 @@ def _can_reach_without(
     graph: AttackGraph,
     source: str,
     target: str,
-    blocked: Optional[tuple[str, str]],
+    blocked: tuple[str, str] | None,
 ) -> bool:
     """Reachability check that ignores a single edge."""
     if source == target:

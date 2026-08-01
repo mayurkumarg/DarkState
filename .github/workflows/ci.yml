@@ -1,94 +1,166 @@
-name: CI — Test · Scan · Build · Deploy
+name: CI
+
+# Lint, test, build, then stand the whole stack up and verify the analysis
+# pipeline produces the attack path the seeded lab is designed to contain.
+#
+# The publish-to-DockerHub and deploy-to-Render/Vercel stages were removed:
+# they depended on six repository secrets that do not exist, so every run
+# failed at that point regardless of whether the code was sound. Add them back
+# alongside the secrets when there is somewhere to deploy to.
 
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
 
-  # ── Stage 1: Backend Tests ──────────────────────────────────────────────────
-  backend-tests:
-    name: Backend Tests (pytest)
-    uses: ./.github/workflows/backend-tests.yml
-
-  # ── Stage 2: Frontend Build ─────────────────────────────────────────────────
-  frontend-build:
-    name: Frontend Build (React)
-    uses: ./.github/workflows/frontend-build.yml
-
-  # ── Stage 3: Security Scan ──────────────────────────────────────────────────
-  security-scan:
-    name: Security Scan (Trivy)
-    needs: [backend-tests, frontend-build]
-    uses: ./.github/workflows/trivy-scan.yml
-
-  # ── Stage 4: Build & Push Docker Images (main branch only) ─────────────────
-  docker-publish:
-    name: Build & Push Docker Images
-    needs: [security-scan]
+  backend:
+    name: Backend — lint and test
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    defaults:
+      run:
+        working-directory: backend
 
     steps:
-      - name: Checkout
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Log in to Docker Hub
-        uses: docker/login-action@v3
+      - uses: actions/setup-python@v5
         with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - name: Install dependencies
+        run: pip install -r requirements.txt -r requirements-dev.txt
 
-      - name: Build & push backend
-        uses: docker/build-push-action@v5
-        with:
-          context: ./backend
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/darkstate-server:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/darkstate-server:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      - name: Lint
+        run: ruff check app tests
 
-      - name: Build & push frontend
-        uses: docker/build-push-action@v5
-        with:
-          context: ./frontend
-          push: true
-          tags: |
-            ${{ secrets.DOCKERHUB_USERNAME }}/darkstate-client:latest
-            ${{ secrets.DOCKERHUB_USERNAME }}/darkstate-client:${{ github.sha }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+      # The analysis layer runs on an in-memory graph, so the suite needs
+      # neither Neo4j nor MongoDB — no service containers required.
+      - name: Test
+        run: pytest --cov=app --cov-report=term-missing
 
-  # ── Stage 5: Deploy (main branch only) ─────────────────────────────────────
-  deploy:
-    name: Deploy to Render + Vercel
-    needs: [docker-publish]
+  frontend:
+    name: Frontend — build
     runs-on: ubuntu-latest
-    if: github.ref == 'refs/heads/main' && github.event_name == 'push'
+    defaults:
+      run:
+        working-directory: frontend
 
     steps:
-      - name: Trigger Render deploy (backend)
-        run: |
-          curl -s -X POST "${{ secrets.RENDER_DEPLOY_HOOK_URL }}" \
-            -H "Content-Type: application/json" \
-            --fail
-        continue-on-error: true
+      - uses: actions/checkout@v4
 
-      - name: Trigger Vercel deploy (frontend)
-        run: |
-          curl -s -X POST "https://api.vercel.com/v1/integrations/deploy/${{ secrets.VERCEL_DEPLOY_HOOK }}" \
-            --fail
-        continue-on-error: true
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
 
-      - name: Deployment summary
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+        env:
+          CI: true
+
+  stack:
+    name: Stack — end-to-end verification
+    runs-on: ubuntu-latest
+    needs: [backend, frontend]
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Start the full stack
         run: |
-          echo "✅ Backend → Render (darkstate-server)"
-          echo "✅ Frontend → Vercel (darkstate-client)"
-          echo "Commit: ${{ github.sha }}"
+          cp .env.example .env
+          docker compose up -d --build --wait --wait-timeout 400
+
+      - name: Every dependency is reachable
+        run: |
+          set -euo pipefail
+          health=$(curl -sf http://localhost:8000/health/detailed)
+          echo "$health" | python -m json.tool
+          python - <<'PY'
+          import json, urllib.request
+          data = json.load(urllib.request.urlopen("http://localhost:8000/health/detailed"))
+          assert data["status"] == "operational", data["degraded"]
+          PY
+
+      - name: The LocalStack lab was seeded
+        run: python scripts/seed_localstack.py --verify
+
+      - name: The analysis pipeline finds the seeded escalation chain
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json, urllib.request
+
+          def call(path, token=None, method="GET"):
+              request = urllib.request.Request(
+                  f"http://localhost:8000{path}", method=method,
+                  headers={"Authorization": f"Bearer {token}"} if token else {},
+              )
+              return json.load(urllib.request.urlopen(request))
+
+          signup = urllib.request.Request(
+              "http://localhost:8000/api/auth/signup", method="POST",
+              data=json.dumps({
+                  "email": "ci@darkstate.local",
+                  "password": "ci-test-password",
+                  "name": "CI",
+              }).encode(),
+              headers={"Content-Type": "application/json"},
+          )
+          token = json.load(urllib.request.urlopen(signup))["token"]
+
+          collected = call("/api/cloud/collect", token, "POST")
+          print("collected:", {k: v for k, v in collected.items() if k != "escalation_details"})
+          assert collected["users"] >= 5, collected
+          assert collected["can_escalate_edges"] > 0, "no escalation edges were derived"
+
+          scenario = collected["scenario_name"]
+          paths = call(f"/api/analysis/attack-paths/DevUser?scenario_name={scenario}", token)
+          targets = {p["target"] for p in paths["paths"]}
+          assert "AdminRole" in targets, f"DevUser should reach AdminRole, got {targets}"
+
+          cut = call(f"/api/analysis/minimum-cut?target=AdminRole&scenario_name={scenario}", token)
+          assert cut["cut_size"] > 0, "a reachable target must yield a non-empty cut"
+
+          print(f"OK — {paths['total_paths']} paths (risk {paths['risk_level']}), "
+                f"minimum cut of {cut['cut_size']} at cost {cut['min_cut_cost']}")
+          PY
+
+      - name: Dump logs on failure
+        if: failure()
+        run: docker compose logs --tail 150
+
+      - name: Tear down
+        if: always()
+        run: docker compose down -v
+
+  security:
+    name: Security — dependency and filesystem scan
+    runs-on: ubuntu-latest
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scan-ref: .
+          severity: CRITICAL,HIGH
+          ignore-unfixed: true
+          exit-code: "1"
+          format: table
+          trivyignores: .trivyignore

@@ -9,7 +9,7 @@ exception handler turns into a 503.
 
 import logging
 import threading
-from typing import Any, Optional
+from typing import Any
 
 from neo4j import Driver, GraphDatabase
 from neo4j.exceptions import AuthError as Neo4jAuthError
@@ -25,7 +25,7 @@ class Neo4jClient:
     """Thread-safe lazy wrapper around the Neo4j driver."""
 
     def __init__(self) -> None:
-        self._driver: Optional[Driver] = None
+        self._driver: Driver | None = None
         self._lock = threading.Lock()
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -70,7 +70,7 @@ class Neo4jClient:
 
     # ── Queries ───────────────────────────────────────────────────────────────
 
-    def run(self, query: str, parameters: Optional[dict] = None) -> list[dict[str, Any]]:
+    def run(self, query: str, parameters: dict | None = None) -> list[dict[str, Any]]:
         """Execute a read/write Cypher query and return records as dictionaries."""
         if not query or not isinstance(query, str):
             raise ValueError("query must be a non-empty string")
@@ -91,7 +91,7 @@ class Neo4jClient:
             logger.debug("Failing query: %s | params: %s", query, parameters)
             raise GraphDatabaseError(f"Graph query failed: {exc.code or exc}") from exc
 
-    def run_write(self, query: str, parameters: Optional[dict] = None) -> list[dict[str, Any]]:
+    def run_write(self, query: str, parameters: dict | None = None) -> list[dict[str, Any]]:
         """Execute a write query inside an explicit managed transaction."""
         driver = self._get_driver()
 
@@ -118,7 +118,7 @@ class Neo4jClient:
         except Exception:
             return False
 
-    def server_version(self) -> Optional[str]:
+    def server_version(self) -> str | None:
         """Return the Neo4j server version, or None when unavailable."""
         try:
             rows = self.run("CALL dbms.components() YIELD versions RETURN versions[0] AS version")

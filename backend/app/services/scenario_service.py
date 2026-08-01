@@ -16,7 +16,7 @@ from functools import lru_cache
 from pathlib import Path
 
 from app.core.cache import invalidate_scenario
-from app.core.errors import NotFoundError, ValidationError
+from app.core.errors import NotFoundError
 from app.core.validation import validate_scenario_request
 from app.graph.builder import graph_builder
 from app.graph.repository import get_scenario_detail, list_scenarios

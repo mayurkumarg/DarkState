@@ -8,7 +8,6 @@ rather than as an import-time crash.
 
 import logging
 import threading
-from typing import Optional
 
 from pymongo import ASCENDING, MongoClient
 from pymongo.database import Database
@@ -19,7 +18,7 @@ from app.core.errors import UserStoreError
 
 logger = logging.getLogger("darkstate.db.mongo")
 
-_client: Optional[MongoClient] = None
+_client: MongoClient | None = None
 _lock = threading.Lock()
 _indexes_ready = False
 

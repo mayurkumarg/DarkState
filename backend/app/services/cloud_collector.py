@@ -21,7 +21,6 @@ from one round trip per edge into a handful of round trips overall.
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
-from typing import Optional
 
 import boto3
 from botocore.config import Config
@@ -48,11 +47,11 @@ class CloudCollector:
 
     def __init__(
         self,
-        use_real_aws: Optional[bool] = None,
-        aws_access_key_id: Optional[str] = None,
-        aws_secret_access_key: Optional[str] = None,
-        aws_region: Optional[str] = None,
-        aws_role_arn: Optional[str] = None,
+        use_real_aws: bool | None = None,
+        aws_access_key_id: str | None = None,
+        aws_secret_access_key: str | None = None,
+        aws_region: str | None = None,
+        aws_role_arn: str | None = None,
     ):
         self.use_real_aws = settings.use_real_aws if use_real_aws is None else use_real_aws
         self.region = aws_region or settings.aws_default_region
@@ -60,7 +59,7 @@ class CloudCollector:
 
     # ── Client construction ───────────────────────────────────────────────────
 
-    def _build_client(self, key_id: Optional[str], secret: Optional[str], role_arn: Optional[str]):
+    def _build_client(self, key_id: str | None, secret: str | None, role_arn: str | None):
         if not self.use_real_aws:
             # LocalStack accepts any credentials; short timeouts keep a stopped
             # container from hanging a request.
@@ -474,7 +473,7 @@ def _flatten_principal(principal) -> list[str]:
     return []
 
 
-def _name_from_arn(arn: Optional[str]) -> Optional[str]:
+def _name_from_arn(arn: str | None) -> str | None:
     """
     Extract the short name from an ARN, or pass through a bare name.
 

@@ -1,6 +1,6 @@
 """Scenario request/response models."""
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -8,15 +8,15 @@ from pydantic import BaseModel, Field
 class ScenarioNode(BaseModel):
     type: Literal["User", "Role", "Resource"]
     name: str = Field(..., max_length=256)
-    resource_type: Optional[str] = Field(None, max_length=64)
-    permissions: Optional[list[str]] = None
+    resource_type: str | None = Field(None, max_length=64)
+    permissions: list[str] | None = None
 
 
 class ScenarioRelationship(BaseModel):
     from_: str = Field(..., alias="from", max_length=256)
     to: str = Field(..., max_length=256)
     type: Literal["CAN_ASSUME", "CAN_ESCALATE", "HAS_ACCESS"] = "CAN_ASSUME"
-    method_id: Optional[int] = None
+    method_id: int | None = None
 
     model_config = {"populate_by_name": True}
 

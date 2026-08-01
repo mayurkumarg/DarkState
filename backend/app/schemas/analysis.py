@@ -1,6 +1,6 @@
 """Analysis request models."""
 
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -11,9 +11,9 @@ class SimulateRequest(BaseModel):
     source: str = Field(..., max_length=256, alias="from", examples=["DevUser"])
     target: str = Field(..., max_length=256, alias="to", examples=["AdminRole"])
     type: Literal["CAN_ASSUME", "CAN_ESCALATE"] = "CAN_ASSUME"
-    method_id: Optional[int] = None
-    scenario_name: Optional[str] = Field(None, max_length=256)
-    crown_jewels: Optional[list[str]] = Field(
+    method_id: int | None = None
+    scenario_name: str | None = Field(None, max_length=256)
+    crown_jewels: list[str] | None = Field(
         None,
         description="Roles to measure exposure against. Defaults to every privileged role.",
     )
@@ -32,5 +32,5 @@ class PolicyParseRequest(BaseModel):
     """An IAM policy document, optionally constrained by a boundary or SCP."""
 
     policy_document: dict
-    permission_boundary: Optional[dict] = None
-    scp: Optional[dict] = None
+    permission_boundary: dict | None = None
+    scp: dict | None = None

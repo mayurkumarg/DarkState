@@ -17,7 +17,7 @@ inspecting the value of every key in the database.
 import hashlib
 import json
 import logging
-from typing import Any, Optional
+from typing import Any
 
 from app.core.config import settings
 
@@ -62,16 +62,16 @@ def _get_client():
     return _client
 
 
-def _scope(scenario: Optional[str]) -> str:
+def _scope(scenario: str | None) -> str:
     return scenario or GLOBAL_SCOPE
 
 
-def _make_key(analysis: str, scenario: Optional[str], params: dict) -> str:
+def _make_key(analysis: str, scenario: str | None, params: dict) -> str:
     digest = hashlib.sha256(json.dumps(params, sort_keys=True, default=str).encode()).hexdigest()
     return f"{KEY_PREFIX}:{_scope(scenario)}:{analysis}:{digest[:32]}"
 
 
-def cache_get(analysis: str, scenario: Optional[str] = None, **params) -> Optional[Any]:
+def cache_get(analysis: str, scenario: str | None = None, **params) -> Any | None:
     """Return a cached result, or None on a miss or when caching is disabled."""
     client = _get_client()
     if client is None:
@@ -91,8 +91,8 @@ def cache_get(analysis: str, scenario: Optional[str] = None, **params) -> Option
 def cache_set(
     value: Any,
     analysis: str,
-    scenario: Optional[str] = None,
-    ttl: Optional[int] = None,
+    scenario: str | None = None,
+    ttl: int | None = None,
     **params,
 ) -> None:
     """Store a result under the scenario's namespace."""
@@ -110,7 +110,7 @@ def cache_set(
         logger.warning("Cache write failed for %s: %s", analysis, exc)
 
 
-def invalidate_scenario(scenario: Optional[str]) -> int:
+def invalidate_scenario(scenario: str | None) -> int:
     """
     Drop every cached result for a scenario.
 

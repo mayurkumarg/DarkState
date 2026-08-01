@@ -22,7 +22,6 @@ multi-source problem into one single-source solve.
 
 import copy
 from collections import defaultdict, deque
-from typing import Optional
 
 from app.graph.model import AttackGraph, EdgeType
 from app.parsers.escalation_registry import get_method

@@ -12,7 +12,6 @@ against the in-memory copy of the graph, so the database is never touched.
 """
 
 import copy
-from typing import Optional
 
 from app.core.errors import ValidationError
 from app.graph.model import AttackGraph, Edge, EdgeType, is_high_privilege
@@ -41,8 +40,8 @@ def simulate_permission_change(
     source: str,
     target: str,
     edge_type: str = EdgeType.CAN_ASSUME,
-    method_id: Optional[int] = None,
-    crown_jewels: Optional[list[str]] = None,
+    method_id: int | None = None,
+    crown_jewels: list[str] | None = None,
 ) -> dict:
     """
     Measure the attack surface a proposed relationship would introduce.
@@ -116,7 +115,7 @@ def simulate_permission_change(
     }
 
 
-def _make_edge(source: str, target: str, edge_type: str, method_id: Optional[int]) -> Edge:
+def _make_edge(source: str, target: str, edge_type: str, method_id: int | None) -> Edge:
     if edge_type != EdgeType.CAN_ESCALATE:
         return Edge(source=source, target=target, type=EdgeType.CAN_ASSUME, effort=CAN_ASSUME_EFFORT)
 

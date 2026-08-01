@@ -1,42 +1,111 @@
-Running the DarkState integration smoke tests
+# Testing
 
-Prerequisites
-- Neo4j running and reachable at bolt://localhost:7687. Example Docker command:
+```bash
+make test        # 118 tests
+make test-cov    # with a coverage report
+make lint        # ruff
+```
 
-  docker run -d --name darkstate-neo4j -p 7474:7474 -p 7687:7687 -e NEO4J_AUTH=neo4j/darkstate123 neo4j:4.4
+No database is required. Because analysis functions take an in-memory
+`AttackGraph` rather than querying Neo4j, the entire reasoning layer is testable
+as pure functions, and CI runs without service containers.
 
-- Python 3.8+ virtual environment with project dependencies installed. From project root:
+---
 
-  cd backend
-  python -m venv .venv
-  .\.venv\Scripts\activate
-  pip install -r requirements.txt
+## Layout
 
-Start the backend server (from project root):
+| File | Covers |
+|---|---|
+| `conftest.py` | fixtures: a small hand-checkable graph, a cyclic graph, the 100-node sample |
+| `test_attack_paths.py` | path discovery, effort ranking, pagination, cycle safety |
+| `test_min_cut.py` | max-flow correctness, cost preference, comparison |
+| `test_analysis_suite.py` | blast radius, trust loops, shadow admins, Pareto, simulation, delta |
+| `test_core.py` | validation, password and JWT handling, secret encryption, registry, graph model |
+| `test_policy_parser.py` | escalation detection, Deny handling, permission boundaries |
+| `test_api.py` | routing, auth, error envelope, OpenAPI generation |
 
-  cd backend
-  .\.venv\Scripts\activate
-  uvicorn app.main:app --reload
+---
 
-Manual smoke test
-- Run the provided smoke script from the repository root:
+## What the tests actually assert
 
-  python smoke_test.py
+Most of these check a *property* rather than a fixed output, so they keep
+working when the graph or the scoring constants change.
 
-This script will:
-- Clear the Neo4j DB
-- Create two scenarios (with overlapping node names)
-- List scenarios and verify isolation
-- Delete one scenario and verify the other remains
-- Clear the DB again
+**The minimum cut actually disconnects the target.** Rather than asserting a
+particular set of edges, the test applies the returned cut to a copy of the
+graph and confirms no user can still reach the target. This is the property
+that matters, and it catches the antiparallel-edge bug that a
+fixed-output assertion would not.
 
-Automated pytest
-- A simple pytest is included at `tests/test_api_smoke.py`.
-- To run it, install `pytest` in the backend venv and run from the repository root:
+```python
+def test_enterprise_cut_actually_disconnects_admin(enterprise_graph):
+    result = get_minimum_cut(enterprise_graph, "AdminRole")
+    assert _severs_all_users(enterprise_graph, result["minimum_cut"], "AdminRole")
+```
 
-  pip install pytest
-  pytest -q
+**Effort beats hop count.** A one-hop escalation costing 5 and a three-hop
+assume-role chain costing 3 both reach the target; the cheaper chain must win.
+This pins the ranking model rather than an arbitrary result.
 
-Notes
-- The tests exercise live endpoints; ensure the backend server is running and reachable at http://localhost:8000.
-- If Neo4j is not at the default bolt URL, update `backend/app/database/neo4j_connection.py` accordingly.
+**Simulation does not mutate the graph.** The previous implementation wrote a
+hypothetical edge into Neo4j and deleted it afterwards. The test asserts both
+the edge count and the reachability are unchanged after simulating.
+
+**The Pareto frontier contains no dominated option.** Checked pairwise across
+the whole frontier, which is the definition of the frontier rather than a
+sample of it.
+
+**Paths never revisit a node.** Run against the cyclic fixture, where a naive
+traversal loops forever.
+
+**Long passwords are not silently truncated.** bcrypt ignores bytes past 72;
+two passwords sharing a 72-byte prefix must not verify against each other.
+
+**The OpenAPI document builds.** A malformed route signature surfaces here
+rather than at runtime.
+
+---
+
+## What is not covered by unit tests
+
+Neo4j and MongoDB integration — the repository and builder layers — are
+exercised by the `stack` job in CI, which stands the full Compose stack up,
+seeds LocalStack, runs a collection, and asserts the seeded escalation chain is
+discovered end to end:
+
+```
+docker compose up --wait
+  → /health/detailed reports operational
+  → seed_localstack.py --verify
+  → POST /api/cloud/collect
+  → DevUser reaches AdminRole
+  → minimum cut is non-empty
+```
+
+That is the layer where mocking would prove nothing, so it is tested against
+the real services instead.
+
+---
+
+## Adding tests
+
+Use `build_graph` from `conftest.py` to construct a scenario:
+
+```python
+from tests.conftest import build_graph
+from app.graph.model import EdgeType, NodeType
+
+graph = build_graph(
+    nodes=[
+        {"type": NodeType.USER, "name": "U"},
+        {"type": NodeType.ROLE, "name": "AdminRole"},
+    ],
+    relationships=[
+        {"from": "U", "to": "AdminRole", "type": EdgeType.CAN_ESCALATE, "method_id": 1},
+    ],
+)
+```
+
+Keep new analysis tests free of database access. If a test needs Neo4j, the
+function under test is probably reaching for the database when it should be
+taking an `AttackGraph`.

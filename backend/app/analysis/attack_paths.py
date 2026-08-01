@@ -17,10 +17,9 @@ Algorithm
 """
 
 import heapq
-from typing import Optional
 
 from app.core.config import settings
-from app.graph.model import SEVERITY_RANK, AttackGraph, Edge, EdgeType, NodeType
+from app.graph.model import SEVERITY_RANK, AttackGraph, Edge, NodeType
 
 
 def _shortest_paths(
@@ -121,7 +120,7 @@ def _build_path(graph: AttackGraph, target: str, effort: int, edges: list[Edge])
 def get_attack_paths(
     graph: AttackGraph,
     username: str,
-    target_node: Optional[str] = None,
+    target_node: str | None = None,
     page: int = 1,
     page_size: int = 20,
 ) -> dict:
@@ -179,10 +178,10 @@ def get_attack_paths(
 
 def _empty(
     username: str,
-    target_node: Optional[str],
+    target_node: str | None,
     page: int,
     page_size: int,
-    message: Optional[str] = None,
+    message: str | None = None,
 ) -> dict:
     destination = target_node or "any role"
     return {

@@ -7,7 +7,7 @@ propagate to the handlers registered in app.core.errors, which is why there is
 no try/except in this file.
 """
 
-from typing import Annotated, Literal, Optional
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query
 
@@ -36,7 +36,7 @@ def attack_paths(
     username: str,
     graph: Graph,
     scenario_name: ScenarioName,
-    target_node: Annotated[Optional[str], Query(description="Restrict to one target role")] = None,
+    target_node: Annotated[str | None, Query(description="Restrict to one target role")] = None,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict:

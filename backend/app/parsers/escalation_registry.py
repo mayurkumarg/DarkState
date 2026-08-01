@@ -17,7 +17,6 @@ Each method carries:
 import json
 import logging
 from pathlib import Path
-from typing import Optional
 
 logger = logging.getLogger("darkstate.parsers.registry")
 
@@ -28,13 +27,15 @@ def _load() -> dict:
     try:
         with REGISTRY_PATH.open(encoding="utf-8") as handle:
             return json.load(handle)
-    except FileNotFoundError:
+    except FileNotFoundError as exc:
         raise RuntimeError(
             f"Escalation registry not found at {REGISTRY_PATH}. "
             "The backend cannot detect privilege escalation without it."
-        )
+        ) from exc
     except json.JSONDecodeError as exc:
-        raise RuntimeError(f"Escalation registry at {REGISTRY_PATH} is not valid JSON: {exc}")
+        raise RuntimeError(
+            f"Escalation registry at {REGISTRY_PATH} is not valid JSON: {exc}"
+        ) from exc
 
 
 _RAW = _load()
@@ -74,7 +75,7 @@ logger.debug(
 )
 
 
-def get_method(method_id: Optional[int]) -> dict:
+def get_method(method_id: int | None) -> dict:
     """Return metadata for a method_id, or an empty dict when unknown."""
     if method_id is None:
         return {}

@@ -6,7 +6,7 @@ does for itself, so scenario validation, the 404 for an unknown scenario, and
 the single graph load per request all happen in exactly one place.
 """
 
-from typing import Annotated, Optional
+from typing import Annotated
 
 from fastapi import Depends, Query
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
@@ -21,7 +21,7 @@ _bearer = HTTPBearer(auto_error=False, description="JWT issued by /auth/login")
 
 
 def current_user(
-    credentials: Annotated[Optional[HTTPAuthorizationCredentials], Depends(_bearer)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(_bearer)],
 ) -> dict:
     """Resolve the authenticated user from the Authorization header."""
     if credentials is None:
@@ -34,15 +34,15 @@ CurrentUser = Annotated[dict, Depends(current_user)]
 
 def scenario_param(
     scenario_name: Annotated[
-        Optional[str],
+        str | None,
         Query(description="Restrict the analysis to one scenario. Omit for the whole graph."),
     ] = None,
-) -> Optional[str]:
+) -> str | None:
     """Validate the optional scenario query parameter."""
     return validate_scenario_name(scenario_name) if scenario_name else None
 
 
-ScenarioName = Annotated[Optional[str], Depends(scenario_param)]
+ScenarioName = Annotated[str | None, Depends(scenario_param)]
 
 
 def analysis_graph(scenario: ScenarioName) -> AttackGraph:

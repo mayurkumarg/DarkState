@@ -13,8 +13,8 @@ Why not variable-length Cypher (`-[:CAN_ASSUME*1..8]->`)?
 """
 
 from collections import defaultdict
+from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Iterable, Optional
 
 
 class NodeType:
@@ -62,7 +62,7 @@ class Node:
 
     name: str
     type: str
-    resource_type: Optional[str] = None
+    resource_type: str | None = None
     permissions: tuple[str, ...] = ()
 
     @property
@@ -78,10 +78,10 @@ class Edge:
     target: str
     type: str
     effort: int = 1
-    method_id: Optional[int] = None
-    method_name: Optional[str] = None
+    method_id: int | None = None
+    method_name: str | None = None
     permissions: tuple[str, ...] = ()
-    severity: Optional[str] = None
+    severity: str | None = None
 
     @property
     def is_escalation(self) -> bool:
@@ -125,7 +125,7 @@ class AttackGraph:
     unit-testable.
     """
 
-    scenario: Optional[str] = None
+    scenario: str | None = None
     nodes: dict[str, Node] = field(default_factory=dict)
     edges: list[Edge] = field(default_factory=list)
     #: role/user name -> resource names reachable via HAS_ACCESS
@@ -190,7 +190,7 @@ class AttackGraph:
 
     # ── Traversal primitives ──────────────────────────────────────────────────
 
-    def reachable_from(self, source: str, max_depth: Optional[int] = None) -> set[str]:
+    def reachable_from(self, source: str, max_depth: int | None = None) -> set[str]:
         """Every node reachable from `source` over traversable edges."""
         seen = {source}
         frontier = [(source, 0)]
@@ -207,7 +207,7 @@ class AttackGraph:
         seen.discard(source)
         return seen
 
-    def can_reach(self, source: str, target: str, max_depth: Optional[int] = None) -> bool:
+    def can_reach(self, source: str, target: str, max_depth: int | None = None) -> bool:
         """Whether `target` is reachable from `source`."""
         if source == target:
             return True

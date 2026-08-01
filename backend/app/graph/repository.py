@@ -11,7 +11,6 @@ forced a relationship scan for every candidate row.
 """
 
 import logging
-from typing import Optional
 
 from app.core.errors import NotFoundError
 from app.db.neo4j import neo4j_client
@@ -28,7 +27,7 @@ GLOBAL_EDGE_LIMIT = 20_000
 
 # ── Loaders ───────────────────────────────────────────────────────────────────
 
-def load_graph(scenario: Optional[str] = None) -> AttackGraph:
+def load_graph(scenario: str | None = None) -> AttackGraph:
     """
     Load a complete scenario subgraph into memory.
 
@@ -126,7 +125,7 @@ def load_graph(scenario: Optional[str] = None) -> AttackGraph:
     return graph
 
 
-def load_graph_or_404(scenario: Optional[str]) -> AttackGraph:
+def load_graph_or_404(scenario: str | None) -> AttackGraph:
     """Load a scenario, raising 404 when it holds no data."""
     graph = load_graph(scenario)
     if scenario and graph.is_empty:
@@ -142,7 +141,7 @@ def _primary_label(labels: list[str]) -> str:
     return NodeType.ROLE
 
 
-def _row_to_edge(row: dict) -> Optional[Edge]:
+def _row_to_edge(row: dict) -> Edge | None:
     """Convert an edge record into an Edge, filling metadata from the registry."""
     source, target = row.get("source"), row.get("target")
     if not source or not target:
@@ -221,7 +220,7 @@ def get_scenario_detail(scenario: str) -> dict:
     return {"scenario_name": scenario, "nodes": nodes, "relationships": relationships}
 
 
-def graph_stats(scenario: Optional[str] = None) -> dict:
+def graph_stats(scenario: str | None = None) -> dict:
     """Node/edge counts broken down by type, for the dashboard."""
     if scenario:
         node_rows = neo4j_client.run(
@@ -273,7 +272,7 @@ def graph_stats(scenario: Optional[str] = None) -> dict:
     }
 
 
-def get_visualisation_graph(scenario: Optional[str] = None, limit: int = 1500) -> dict:
+def get_visualisation_graph(scenario: str | None = None, limit: int = 1500) -> dict:
     """
     Return nodes and edges shaped for the frontend graph view.
 
