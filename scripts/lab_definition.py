@@ -85,12 +85,15 @@ def role_arn(name: str) -> str:
 
 # ── Identities ────────────────────────────────────────────────────────────────
 
+# `console` gives the user a sign-in password with no MFA device, which is what
+# the authentication rules look for. `access_keys` creates that many programmatic
+# keys — two of them is itself a finding.
 USERS = [
-    {"name": "DevUser", "groups": ["Developers"]},
-    {"name": "Contractor", "groups": []},
-    {"name": "CIUser", "groups": []},
-    {"name": "DataScientist", "groups": ["Analysts"]},
-    {"name": "AuditorUser", "groups": []},
+    {"name": "DevUser", "groups": ["Developers"], "console": True, "access_keys": 1},
+    {"name": "Contractor", "groups": [], "console": True, "access_keys": 1},
+    {"name": "CIUser", "groups": [], "console": False, "access_keys": 1},
+    {"name": "DataScientist", "groups": ["Analysts"], "console": False, "access_keys": 2},
+    {"name": "AuditorUser", "groups": [], "console": False, "access_keys": 0},
 ]
 
 GROUPS = [
@@ -221,6 +224,32 @@ ROLES = [
             "FullAdmin": policy(allow("*")),
         },
     },
+    {
+        # Finding 7: a trust policy left open to every AWS principal on earth.
+        # Role ARNs are guessable and routinely enumerated, so whatever this
+        # role holds is effectively public.
+        "name": "LegacyIntegrationRole",
+        "trust": TRUST_ANY_PRINCIPAL,
+        "policies": {
+            "LegacyAccess": policy(
+                allow(["s3:GetObject", "s3:ListBucket"], "arn:aws:s3:::customer-pii/*"),
+                allow(["secretsmanager:GetSecretValue"],
+                      "arn:aws:secretsmanager:us-east-1:*:secret:api-keys*"),
+            )
+        },
+    },
+    {
+        # Finding 8: trust extended to an account you do not control, with no
+        # ExternalId condition to prevent the confused-deputy pattern.
+        "name": "PartnerAuditRole",
+        "trust": trust("arn:aws:iam::999988887777:root"),
+        "policies": {
+            "PartnerReadOnly": policy(
+                allow(["s3:GetObject"], "arn:aws:s3:::audit-logs/*"),
+                allow(["iam:Get*", "iam:List*"]),
+            )
+        },
+    },
 ]
 
 #: Buckets referenced by the policies above. Created so the lab is coherent if
@@ -231,6 +260,7 @@ BUCKETS = [
     "deployment-artifacts",
     "analytics-data",
     "customer-pii",
+    "audit-logs",
 ]
 
 SCENARIO_NAME = "LocalStackLab"

@@ -98,46 +98,12 @@ jobs:
       - name: The LocalStack lab was seeded
         run: python scripts/seed_localstack.py --verify
 
-      - name: The analysis pipeline finds the seeded escalation chain
-        run: |
-          set -euo pipefail
-          python - <<'PY'
-          import json, urllib.request
-
-          def call(path, token=None, method="GET"):
-              request = urllib.request.Request(
-                  f"http://localhost:8000{path}", method=method,
-                  headers={"Authorization": f"Bearer {token}"} if token else {},
-              )
-              return json.load(urllib.request.urlopen(request))
-
-          signup = urllib.request.Request(
-              "http://localhost:8000/api/auth/signup", method="POST",
-              data=json.dumps({
-                  "email": "ci@darkstate.local",
-                  "password": "ci-test-password",
-                  "name": "CI",
-              }).encode(),
-              headers={"Content-Type": "application/json"},
-          )
-          token = json.load(urllib.request.urlopen(signup))["token"]
-
-          collected = call("/api/cloud/collect", token, "POST")
-          print("collected:", {k: v for k, v in collected.items() if k != "escalation_details"})
-          assert collected["users"] >= 5, collected
-          assert collected["can_escalate_edges"] > 0, "no escalation edges were derived"
-
-          scenario = collected["scenario_name"]
-          paths = call(f"/api/analysis/attack-paths/DevUser?scenario_name={scenario}", token)
-          targets = {p["target"] for p in paths["paths"]}
-          assert "AdminRole" in targets, f"DevUser should reach AdminRole, got {targets}"
-
-          cut = call(f"/api/analysis/minimum-cut?target=AdminRole&scenario_name={scenario}", token)
-          assert cut["cut_size"] > 0, "a reachable target must yield a non-empty cut"
-
-          print(f"OK — {paths['total_paths']} paths (risk {paths['risk_level']}), "
-                f"minimum cut of {cut['cut_size']} at cost {cut['min_cut_cost']}")
-          PY
+      # Walks the entire workflow — collection, graph persistence, every
+      # analysis, findings, compliance, search, snapshots, all three report
+      # formats, re-collection, and rate limiting. This is the check that
+      # catches integration failures the unit suite structurally cannot see.
+      - name: Verify the full workflow end to end
+        run: python scripts/verify_stack.py
 
       - name: Dump logs on failure
         if: failure()

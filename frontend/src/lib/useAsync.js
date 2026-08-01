@@ -22,8 +22,21 @@ export function useAsync(fetcher, deps = [], { immediate = true } = {}) {
   // switching scenarios quickly can never show the previous one's results.
   const runId = useRef(0);
 
+  // The fetcher is read through a ref rather than captured by the callback.
+  //
+  // `run` is memoised on `deps` so the effect re-fires when they change, but a
+  // caller holding a reference to `reload` holds whichever `run` existed when
+  // their own callback was created. Capturing the fetcher there meant a
+  // component that changed a dependency and then called reload() re-ran the
+  // *previous* fetcher — which, on the dashboard, resolved to null for the
+  // no-scenario case and won the id race against the real request, blanking a
+  // page whose network calls had all succeeded.
+  const fetcherRef = useRef(fetcher);
+  fetcherRef.current = fetcher;
+
   const run = useCallback(async () => {
-    if (!fetcher) {
+    const current = fetcherRef.current;
+    if (!current) {
       setData(null);
       setError(null);
       return null;
@@ -34,7 +47,7 @@ export function useAsync(fetcher, deps = [], { immediate = true } = {}) {
     setError(null);
 
     try {
-      const result = await fetcher();
+      const result = await current();
       if (runId.current === id) setData(result);
       return result;
     } catch (err) {

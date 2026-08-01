@@ -9,7 +9,7 @@ PY := python
 
 .DEFAULT_GOAL := help
 .PHONY: help up down restart logs ps clean demo seed seed-reset seed-verify \
-        install test test-cov lint format dev-backend dev-frontend build health
+        install test test-cov lint format dev-backend dev-frontend build health verify
 
 # ── Stack ─────────────────────────────────────────────────────────────────────
 
@@ -42,6 +42,9 @@ clean:  ## Stop everything and delete all data volumes
 
 health:  ## Report backend dependency health
 	@curl -s http://localhost:8000/health/detailed || echo "Backend is not responding."
+
+verify:  ## Verify the running stack end to end (54 checks)
+	$(PY) scripts/verify_stack.py
 
 # ── Demo lab ──────────────────────────────────────────────────────────────────
 

@@ -77,7 +77,10 @@ def escalation_permission_held(graph: AttackGraph, metadata: dict) -> Iterator[F
 
         yield Finding(
             rule_id="DS-ESC-001",
-            title=f"{edge.source} can escalate to administrative privilege",
+            # The technique belongs in the title: one identity commonly holds
+            # several, and without it the findings list shows what looks like
+            # the same entry repeated.
+            title=f"{edge.source} can escalate via {edge.method_name}",
             severity=Severity.CRITICAL if edge.severity == "CRITICAL" else Severity.HIGH,
             category=Category.PRIVILEGE_ESCALATION,
             entity=edge.source,

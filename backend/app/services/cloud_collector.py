@@ -195,6 +195,12 @@ class CloudCollector:
         metadata = self._collect_account_metadata(users, roles, policies)
 
         # ── Write ─────────────────────────────────────────────────────────────
+        # Replace the scenario rather than merging into it. A merge leaves
+        # behind every entity that has since been deleted in the source account,
+        # and the analysis then reports findings on identities that no longer
+        # exist — which destroys trust in the tool faster than missing a finding
+        # would. The graph is derived data, so rebuilding costs nothing.
+        graph_builder.delete_scenario(scenario_name)
         graph_builder.create_scenario(scenario_name, metadata)
 
         nodes = [
@@ -630,11 +636,22 @@ def _flatten_principal(principal) -> list[str]:
 
 def _name_from_arn(arn: str | None) -> str | None:
     """
-    Extract the short name from an ARN, or pass through a bare name.
+    Extract the resource name from an ARN, or pass a bare name through.
 
-        arn:aws:iam::123456789012:role/AdminRole -> AdminRole
-        arn:aws:s3:::prod-bucket/*               -> prod-bucket
-        DevUser                                  -> DevUser
+        arn:aws:iam::123456789012:role/AdminRole            -> AdminRole
+        arn:aws:iam::123456789012:role/team/DeployRole      -> DeployRole
+        arn:aws:s3:::prod-bucket/data/*                     -> prod-bucket
+        arn:aws:secretsmanager:us-east-1:123:secret:db-pw   -> db-pw
+        arn:aws:lambda:us-east-1:123:function:auth:PROD     -> auth
+        DevUser                                             -> DevUser
+
+    The resource segment of an ARN has no single grammar — it is
+    `name`, `type/name`, or `type:name` depending on the service, and which
+    segment holds the name differs too. S3 puts the bucket first and the object
+    key after it; IAM puts an optional path before the name; Lambda may append a
+    version or alias. Handling those per service is the only way to get a
+    correct answer, and getting it wrong is not visible in the output — the
+    resource is simply missing from the graph.
     """
     if not arn or arn == "*":
         return None
@@ -642,10 +659,33 @@ def _name_from_arn(arn: str | None) -> str | None:
     if not arn.startswith("arn:"):
         return arn
 
-    resource = arn.split(":", 5)[-1]
-    # Drop a trailing object path or wildcard so every object in a bucket maps
-    # to the one bucket node rather than a node per key.
-    name = resource.split("/")[1] if "/" in resource else resource
+    parts = arn.split(":", 5)
+    if len(parts) < 6:
+        return None
+
+    service, resource = parts[2], parts[5]
+    if not resource:
+        return None
+
+    if service == "s3":
+        # bucket/key/path -> the bucket is the resource worth modelling;
+        # mapping every object key to its own node would be meaningless.
+        name = resource.split("/")[0]
+    elif service == "lambda":
+        # function:name, function:name:version, or function:name:alias
+        segments = resource.split(":")
+        name = segments[1] if len(segments) > 1 else segments[0]
+    elif "/" in resource:
+        # type/name, or type/path/.../name for IAM — the name is last.
+        name = resource.rsplit("/", 1)[1]
+    elif ":" in resource:
+        # type:name, as used by Secrets Manager, SNS, SQS.
+        name = resource.split(":", 1)[1]
+    else:
+        name = resource
+
+    # Policies commonly end a resource in a wildcard, and Secrets Manager
+    # appends a random suffix that the policy matches with one.
     return name.rstrip("*").strip("/") or None
 
 

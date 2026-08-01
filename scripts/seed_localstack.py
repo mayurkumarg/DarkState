@@ -100,8 +100,19 @@ def reset() -> None:
         try:
             for policy_name in iam.list_user_policies(UserName=name).get("PolicyNames", []):
                 iam.delete_user_policy(UserName=name, PolicyName=policy_name)
+            for attached in iam.list_attached_user_policies(UserName=name).get("AttachedPolicies", []):
+                iam.detach_user_policy(UserName=name, PolicyArn=attached["PolicyArn"])
             for group in iam.list_groups_for_user(UserName=name).get("Groups", []):
                 iam.remove_user_from_group(UserName=name, GroupName=group["GroupName"])
+
+            # IAM refuses to delete a user that still holds credentials.
+            for key in iam.list_access_keys(UserName=name).get("AccessKeyMetadata", []):
+                iam.delete_access_key(UserName=name, AccessKeyId=key["AccessKeyId"])
+            try:
+                iam.delete_login_profile(UserName=name)
+            except ClientError:
+                pass
+
             iam.delete_user(UserName=name)
             ok(f"user {name}")
         except ClientError:
@@ -181,6 +192,72 @@ def add_memberships(iam) -> None:
                 ok(f"{user['name']} -> {group_name}")
             except ClientError as exc:
                 fail(f"{user['name']} -> {group_name}: {exc}")
+
+
+def create_credentials(iam) -> None:
+    """
+    Give users console passwords and access keys.
+
+    Without these, the authentication and credential-hygiene detections have
+    nothing to inspect and never fire, so the demo silently exercises only half
+    the engine. Console users are created without MFA on purpose — that is the
+    condition being demonstrated.
+    """
+    section("Creating console passwords and access keys")
+
+    for user in USERS:
+        name = user["name"]
+
+        if user.get("console"):
+            try:
+                iam.create_login_profile(
+                    UserName=name,
+                    Password="DemoLabPassword123!",
+                    PasswordResetRequired=False,
+                )
+                ok(f"console password for {name} (deliberately without MFA)")
+            except ClientError as exc:
+                if exc.response["Error"]["Code"] == "EntityAlreadyExists":
+                    skip(f"console password for {name}")
+                else:
+                    fail(f"console password for {name}: {exc}")
+
+        wanted = user.get("access_keys", 0)
+        if not wanted:
+            continue
+
+        try:
+            existing = len(iam.list_access_keys(UserName=name).get("AccessKeyMetadata", []))
+        except ClientError:
+            existing = 0
+
+        for _ in range(max(0, wanted - existing)):
+            try:
+                key = iam.create_access_key(UserName=name)["AccessKey"]
+                ok(f"access key for {name} ({key['AccessKeyId']})")
+            except ClientError as exc:
+                fail(f"access key for {name}: {exc}")
+
+
+def set_password_policy(iam) -> None:
+    """
+    Set a deliberately weak account password policy.
+
+    The benchmark wants 14 characters with reuse prevention; this sets 8 with
+    none, so the corresponding CIS controls fail and the finding appears.
+    """
+    section("Setting the account password policy")
+    try:
+        iam.update_account_password_policy(
+            MinimumPasswordLength=8,
+            RequireSymbols=False,
+            RequireNumbers=True,
+            RequireUppercaseCharacters=False,
+            RequireLowercaseCharacters=True,
+        )
+        ok("password policy set (deliberately below the CIS benchmark)")
+    except ClientError as exc:
+        fail(f"password policy: {exc}")
 
 
 def create_roles(iam) -> None:
@@ -293,6 +370,8 @@ def main() -> int:
     create_users(iam)
     create_groups(iam)
     add_memberships(iam)
+    create_credentials(iam)
+    set_password_policy(iam)
     create_roles(iam)
     create_buckets()
 
