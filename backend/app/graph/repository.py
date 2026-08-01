@@ -10,6 +10,7 @@ matching through `(:Scenario)-[:CONTAINS]->()`, because the pattern predicate
 forced a relationship scan for every candidate row.
 """
 
+import json
 import logging
 
 from app.core.errors import NotFoundError
@@ -183,6 +184,32 @@ def list_scenarios() -> list[dict]:
     ORDER BY s.name
     """
     return neo4j_client.run(query)
+
+
+def load_scenario_metadata(scenario: str | None) -> dict:
+    """
+    Account facts recorded at collection time that are not graph structure.
+
+    Findings rules need MFA status, access key ages, and the password policy —
+    none of which are nodes or edges. They are stored as JSON on the Scenario
+    node and returned here as a plain dict, empty when absent (a hand-built
+    scenario has no such metadata, and every rule tolerates that).
+    """
+    if not scenario:
+        return {}
+
+    rows = neo4j_client.run(
+        "MATCH (s:Scenario {name: $scenario}) RETURN s.metadata AS metadata",
+        {"scenario": scenario},
+    )
+    if not rows or not rows[0].get("metadata"):
+        return {}
+
+    try:
+        return json.loads(rows[0]["metadata"])
+    except (json.JSONDecodeError, TypeError):
+        logger.warning("Scenario '%s' has unreadable metadata; ignoring it", scenario)
+        return {}
 
 
 def scenario_exists(scenario: str) -> bool:

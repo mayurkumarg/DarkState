@@ -21,6 +21,7 @@ from one round trip per edge into a handful of round trips overall.
 import json
 import logging
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import UTC, datetime
 
 import boto3
 from botocore.config import Config
@@ -41,6 +42,9 @@ POLICY_FETCH_WORKERS = 10
 #: iam:PassRole on "*" and we cannot resolve a specific role from the ARN.
 _HIGH_PRIVILEGE_HINTS = ("admin", "root", "power", "superadmin", "fullaccess")
 
+#: Access keys older than this are reported by the credential hygiene rule.
+ACCESS_KEY_MAX_AGE_DAYS = 90
+
 
 class CloudCollector:
     """Collects IAM state from LocalStack or AWS and builds the attack graph."""
@@ -56,6 +60,8 @@ class CloudCollector:
         self.use_real_aws = settings.use_real_aws if use_real_aws is None else use_real_aws
         self.region = aws_region or settings.aws_default_region
         self.iam = self._build_client(aws_access_key_id, aws_secret_access_key, aws_role_arn)
+        #: "" means "looked up and unavailable", None means "not looked up yet".
+        self._cached_account_id: str | None = None
 
     # ── Client construction ───────────────────────────────────────────────────
 
@@ -186,8 +192,10 @@ class CloudCollector:
             policies, principals, role_names
         )
 
+        metadata = self._collect_account_metadata(users, roles, policies)
+
         # ── Write ─────────────────────────────────────────────────────────────
-        graph_builder.create_scenario(scenario_name)
+        graph_builder.create_scenario(scenario_name, metadata)
 
         nodes = [
             {"name": name, "type": NodeType.USER, "permissions": sorted(permissions.get(name, ()))}
@@ -217,10 +225,157 @@ class CloudCollector:
             "can_escalate_edges": len(escalation_edges),
             "has_access_edges": len(access_edges),
             "escalation_details": escalation_edges[:50],
+            "metadata_collected": sorted(key for key, value in metadata.items() if value),
         }
 
         logger.info("Collection complete: %s", {k: v for k, v in summary.items() if k != "escalation_details"})
         return summary
+
+    # ── Account metadata for the findings engine ──────────────────────────────
+
+    def _collect_account_metadata(
+        self,
+        users: list[str],
+        roles: list[tuple[str, dict]],
+        policies: dict[str, list[dict]],
+    ) -> dict:
+        """
+        Gather the account facts that findings need but the graph cannot hold.
+
+        MFA registration, access key age, and the password policy are properties
+        of an identity, not relationships between identities, so they have no
+        natural node or edge representation.
+
+        Every lookup degrades independently: LocalStack implements only part of
+        the IAM surface, and a permission gap in a real account should cost one
+        detection rather than the whole assessment. A rule whose evidence is
+        missing simply produces no findings.
+        """
+        metadata: dict = {
+            "collected_at": datetime.now(UTC).isoformat(),
+            "console_users_without_mfa": [],
+            "stale_access_keys": [],
+            "users_with_multiple_keys": [],
+            "users_with_direct_policies": [],
+            "roles_trusting_wildcard": [],
+            "cross_account_trusts": [],
+            "service_linked_roles": [],
+            "password_policy": None,
+            "unavailable": [],
+        }
+
+        self._collect_credential_metadata(users, metadata)
+        self._collect_trust_metadata(roles, metadata)
+        self._collect_password_policy(metadata)
+
+        # A user holding policies without group membership is a direct attachment.
+        for user in users:
+            if policies.get(user) and not self._user_groups(user):
+                metadata["users_with_direct_policies"].append(user)
+
+        return metadata
+
+    def _collect_credential_metadata(self, users: list[str], metadata: dict) -> None:
+        """MFA registration and access key age, per user."""
+        now = datetime.now(UTC)
+
+        for user in users:
+            try:
+                mfa = self.iam.list_mfa_devices(UserName=user).get("MFADevices", [])
+            except (ClientError, BotoCoreError):
+                mfa = None
+
+            if mfa is not None and not mfa and self._has_console_access(user):
+                metadata["console_users_without_mfa"].append(user)
+
+            try:
+                keys = self.iam.list_access_keys(UserName=user).get("AccessKeyMetadata", [])
+            except (ClientError, BotoCoreError):
+                continue
+
+            active = [key for key in keys if key.get("Status") == "Active"]
+            if len(active) > 1:
+                metadata["users_with_multiple_keys"].append(user)
+
+            for key in active:
+                created = key.get("CreateDate")
+                if not created:
+                    continue
+                age = (now - created).days
+                if age >= ACCESS_KEY_MAX_AGE_DAYS:
+                    metadata["stale_access_keys"].append(
+                        {"user": user, "key_id": key.get("AccessKeyId", ""), "age_days": age}
+                    )
+
+    def _has_console_access(self, user: str) -> bool:
+        """Whether the user has a console login profile."""
+        try:
+            self.iam.get_login_profile(UserName=user)
+            return True
+        except ClientError as exc:
+            if exc.response.get("Error", {}).get("Code") == "NoSuchEntity":
+                return False
+            # Cannot tell — do not manufacture a finding from a permission gap.
+            return False
+        except BotoCoreError:
+            return False
+
+    def _collect_trust_metadata(self, roles: list[tuple[str, dict]], metadata: dict) -> None:
+        """Wildcard and cross-account trust relationships."""
+        own_account = self._account_id()
+
+        for role_name, trust_document in roles:
+            if role_name.startswith("AWSServiceRoleFor"):
+                metadata["service_linked_roles"].append(role_name)
+
+            for statement in _statements(trust_document):
+                if statement.get("Effect") != "Allow":
+                    continue
+
+                for principal in _flatten_principal(statement.get("Principal")):
+                    if principal == "*":
+                        metadata["roles_trusting_wildcard"].append(role_name)
+                        continue
+
+                    account = _account_from_arn(principal)
+                    if account and own_account and account != own_account:
+                        metadata["cross_account_trusts"].append(
+                            {"role": role_name, "account": account, "principal": principal}
+                        )
+
+        metadata["roles_trusting_wildcard"] = sorted(set(metadata["roles_trusting_wildcard"]))
+
+    def _collect_password_policy(self, metadata: dict) -> None:
+        try:
+            metadata["password_policy"] = self.iam.get_account_password_policy()["PasswordPolicy"]
+        except ClientError as exc:
+            code = exc.response.get("Error", {}).get("Code", "")
+            if code == "NoSuchEntity":
+                # No policy set at all is itself the weakest possible state.
+                metadata["password_policy"] = {"MinimumPasswordLength": 0}
+            else:
+                metadata["unavailable"].append("password_policy")
+        except BotoCoreError:
+            metadata["unavailable"].append("password_policy")
+
+    def _account_id(self) -> str | None:
+        """The account being scanned, used to classify trust as cross-account."""
+        if self._cached_account_id is not None:
+            return self._cached_account_id or None
+
+        try:
+            arn = self.iam.list_users(MaxItems=1).get("Users", [{}])[0].get("Arn", "")
+            self._cached_account_id = _account_from_arn(arn) or ""
+        except (ClientError, BotoCoreError, IndexError, KeyError):
+            self._cached_account_id = ""
+
+        return self._cached_account_id or None
+
+    def _user_groups(self, user: str) -> list:
+        try:
+            return self.iam.list_groups_for_user(UserName=user).get("Groups", [])
+        except (ClientError, BotoCoreError):
+            return []
 
     # ── Trust policies -> CAN_ASSUME ──────────────────────────────────────────
 
@@ -492,6 +647,19 @@ def _name_from_arn(arn: str | None) -> str | None:
     # to the one bucket node rather than a node per key.
     name = resource.split("/")[1] if "/" in resource else resource
     return name.rstrip("*").strip("/") or None
+
+
+def _account_from_arn(arn: str | None) -> str | None:
+    """
+    Pull the 12-digit account id out of an ARN.
+
+        arn:aws:iam::123456789012:role/Admin -> 123456789012
+    """
+    if not arn or not arn.startswith("arn:"):
+        return None
+
+    parts = arn.split(":")
+    return parts[4] if len(parts) > 4 and parts[4] else None
 
 
 def _resource_type(arn: str) -> str:

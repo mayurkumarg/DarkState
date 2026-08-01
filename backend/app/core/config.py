@@ -64,6 +64,15 @@ class Settings(BaseSettings):
     redis_url: str = ""
     cache_ttl_seconds: int = Field(default=300, ge=0)
 
+    # ── Rate limiting (requests per minute) ───────────────────────────────────
+    rate_limit_enabled: bool = True
+    #: Login and signup — strict, because this is a password-guessing oracle.
+    rate_limit_auth: int = Field(default=10, ge=1)
+    #: Collection, reports, and assessments — expensive to serve.
+    rate_limit_expensive: int = Field(default=30, ge=1)
+    #: Everything else under /api.
+    rate_limit_default: int = Field(default=240, ge=1)
+
     # ── Analysis tuning ───────────────────────────────────────────────────────
     max_path_depth: int = Field(default=8, ge=1, le=32)
     max_graph_nodes: int = Field(default=10_000, ge=1)

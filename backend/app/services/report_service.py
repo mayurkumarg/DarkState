@@ -1,0 +1,338 @@
+"""
+Report generation.
+
+Three formats, each for a different consumer:
+
+  HTML  a self-contained executive report, styled for print. Opening it and
+        pressing Ctrl+P produces a clean PDF, which avoids shipping a headless
+        browser or a PDF toolchain in the container image for a feature that is
+        used occasionally.
+
+  CSV   one row per finding, for import into a ticketing system or spreadsheet.
+
+  JSON  the full assessment, for pipelines and for diffing two scans.
+
+The HTML is generated with explicit escaping rather than a template engine: the
+report embeds entity names and policy fragments that come from the scanned
+account, and those are untrusted input.
+"""
+
+import csv
+import io
+import json
+from datetime import UTC, datetime
+from html import escape
+
+SEVERITY_COLOURS = {
+    "CRITICAL": "#c0392b",
+    "HIGH": "#d35400",
+    "MEDIUM": "#b7950b",
+    "LOW": "#1e8449",
+    "INFO": "#5d6d7e",
+}
+
+GRADE_COLOURS = {"A": "#1e8449", "B": "#5a9216", "C": "#b7950b", "D": "#d35400", "F": "#c0392b"}
+
+
+# ── JSON ──────────────────────────────────────────────────────────────────────
+
+def to_json(assessment: dict) -> str:
+    return json.dumps(assessment, indent=2, default=str)
+
+
+# ── CSV ───────────────────────────────────────────────────────────────────────
+
+def to_csv(assessment: dict) -> str:
+    """One row per finding, ordered by remediation priority."""
+    buffer = io.StringIO()
+    writer = csv.writer(buffer, lineterminator="\n")
+
+    writer.writerow(
+        [
+            "Priority",
+            "Priority Score",
+            "Severity",
+            "Rule",
+            "Title",
+            "Entity",
+            "Entity Type",
+            "Category",
+            "Summary",
+            "Exposure",
+            "Reachable By",
+            "Blast Radius",
+            "On Attack Path",
+            "Compliance",
+            "Remediation",
+            "Command",
+        ]
+    )
+
+    for finding in assessment.get("findings", []):
+        writer.writerow(
+            [
+                finding["priority_band"],
+                finding["priority"],
+                finding["severity"],
+                finding["rule_id"],
+                finding["title"],
+                finding["entity"],
+                finding["entity_type"],
+                finding["category"],
+                finding["summary"],
+                finding["exposure"],
+                finding["reachable_by"],
+                finding["blast_radius"],
+                "yes" if finding["on_attack_path"] else "no",
+                "; ".join(control["reference"] for control in finding["compliance"]),
+                finding["remediation"],
+                finding.get("remediation_command") or "",
+            ]
+        )
+
+    return buffer.getvalue()
+
+
+# ── HTML ──────────────────────────────────────────────────────────────────────
+
+def to_html(assessment: dict, organisation: str = "") -> str:
+    """A self-contained executive report, styled for print."""
+    posture = assessment["posture"]
+    summary = assessment["summary"]
+    findings = assessment.get("findings", [])
+    scenario = assessment.get("scenario_name") or "All environments"
+
+    generated = datetime.now(UTC).strftime("%d %B %Y at %H:%M UTC")
+    title = f"{organisation} security posture report" if organisation else "Security posture report"
+
+    return f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>{escape(title)} — DarkState</title>
+<style>{_STYLES}</style>
+</head>
+<body>
+
+<header class="cover">
+  <div class="brand">DARKSTATE</div>
+  <h1>{escape(title)}</h1>
+  <p class="meta">
+    Environment <strong>{escape(scenario)}</strong><br>
+    Generated {escape(generated)}
+  </p>
+</header>
+
+<section class="score-block">
+  <div class="grade" style="border-color:{GRADE_COLOURS.get(posture['grade'], '#555')};
+                            color:{GRADE_COLOURS.get(posture['grade'], '#555')}">
+    <div class="grade-letter">{escape(posture['grade'])}</div>
+    <div class="grade-score">{posture['score']}/100</div>
+  </div>
+  <div class="grade-text">
+    <h2>Overall posture: {escape(posture['grade_label'])}</h2>
+    <p>{escape(posture['headline'])}</p>
+  </div>
+</section>
+
+<section>
+  <h2>Findings by severity</h2>
+  {_severity_table(summary)}
+</section>
+
+<section>
+  <h2>Posture by category</h2>
+  {_category_table(posture)}
+</section>
+
+<section class="page-break">
+  <h2>Priority remediation</h2>
+  <p class="lede">
+    Ordered by remediation priority, which combines how severe each issue is with how
+    reachable the affected identity is. An issue on an identity many people can reach is
+    ranked above an equally severe one that is effectively isolated.
+  </p>
+  {_findings_detail(findings[:15])}
+</section>
+
+<section class="page-break">
+  <h2>Compliance</h2>
+  {_compliance_tables(assessment.get('compliance', {}))}
+</section>
+
+<footer>
+  Generated by DarkState — graph-based cloud security analysis.
+  This report reflects the environment at the time of the scan.
+</footer>
+
+</body>
+</html>"""
+
+
+def _severity_table(summary: dict) -> str:
+    rows = "".join(
+        f"""<tr>
+              <td><span class="pill" style="background:{SEVERITY_COLOURS[level]}">{level}</span></td>
+              <td class="num">{count}</td>
+            </tr>"""
+        for level, count in summary["by_severity"].items()
+        if count or level in ("CRITICAL", "HIGH")
+    )
+
+    return f"""<table>
+      <thead><tr><th>Severity</th><th class="num">Findings</th></tr></thead>
+      <tbody>{rows}</tbody>
+      <tfoot><tr><th>Total</th><th class="num">{summary['total']}</th></tr></tfoot>
+    </table>"""
+
+
+def _category_table(posture: dict) -> str:
+    rows = ""
+    for entry in posture["categories"]:
+        width = max(0, min(100, entry["score"]))
+        colour = "#1e8449" if width >= 80 else "#b7950b" if width >= 60 else "#c0392b"
+        rows += f"""<tr>
+            <td>{escape(entry['category'])}</td>
+            <td class="bar-cell">
+              <div class="bar"><div class="bar-fill" style="width:{width}%;background:{colour}"></div></div>
+            </td>
+            <td class="num">{entry['score']}</td>
+            <td class="num">{entry['findings']}</td>
+          </tr>"""
+
+    return f"""<table>
+      <thead><tr><th>Category</th><th>Score</th><th class="num">/100</th><th class="num">Findings</th></tr></thead>
+      <tbody>{rows}</tbody>
+    </table>"""
+
+
+def _findings_detail(findings: list[dict]) -> str:
+    if not findings:
+        return "<p class='clean'>No findings were detected in this environment.</p>"
+
+    blocks = []
+    for index, finding in enumerate(findings, start=1):
+        colour = SEVERITY_COLOURS.get(finding["severity"], "#555")
+        controls = ", ".join(control["reference"] for control in finding["compliance"]) or "—"
+        command = (
+            f"<pre class='command'>{escape(finding['remediation_command'])}</pre>"
+            if finding.get("remediation_command")
+            else ""
+        )
+
+        blocks.append(
+            f"""<article class="finding" style="border-left-color:{colour}">
+              <div class="finding-head">
+                <span class="rank">{index}</span>
+                <h3>{escape(finding['title'])}</h3>
+                <span class="pill" style="background:{colour}">{finding['severity']}</span>
+                <span class="pill band">{finding['priority_band']}</span>
+              </div>
+              <p class="summary">{escape(finding['summary'])}</p>
+              <p class="rationale"><strong>Why this matters.</strong> {escape(finding['rationale'])}</p>
+              <dl class="facts">
+                <dt>Affected</dt><dd>{escape(finding['entity'])} ({escape(finding['entity_type'])})</dd>
+                <dt>Exposure</dt><dd>{finding['exposure']}/100 — reachable by {finding['reachable_by']} identity(ies)</dd>
+                <dt>Compliance</dt><dd>{escape(controls)}</dd>
+              </dl>
+              <p class="remediation"><strong>Remediation.</strong> {escape(finding['remediation'])}</p>
+              {command}
+            </article>"""
+        )
+
+    return "".join(blocks)
+
+
+def _compliance_tables(compliance: dict) -> str:
+    frameworks = compliance.get("frameworks", [])
+    if not frameworks:
+        return "<p class='clean'>No compliance data available.</p>"
+
+    sections = []
+    for framework in frameworks:
+        rows = "".join(
+            f"""<tr class="{'fail' if control['status'] == 'fail' else 'pass'}">
+                  <td class="mono">{escape(control['control'])}</td>
+                  <td>{escape(control['title'])}</td>
+                  <td>{'FAIL' if control['status'] == 'fail' else 'PASS'}</td>
+                  <td class="num">{control['finding_count']}</td>
+                </tr>"""
+            for control in framework["controls"]
+        )
+
+        sections.append(
+            f"""<h3>{escape(framework['framework'])}
+                  <span class="rate">{framework['compliance_rate']}% of controls passing
+                  ({framework['passed_controls']} of {framework['total_controls']})</span>
+                </h3>
+                <table>
+                  <thead><tr><th>Control</th><th>Requirement</th><th>Status</th><th class="num">Findings</th></tr></thead>
+                  <tbody>{rows}</tbody>
+                </table>"""
+        )
+
+    return "".join(sections)
+
+
+_STYLES = """
+  @page { margin: 18mm; }
+  * { box-sizing: border-box; }
+  body {
+    font-family: -apple-system, "Segoe UI", system-ui, sans-serif;
+    color: #1a1a1a; line-height: 1.55; margin: 0 auto; max-width: 900px; padding: 32px;
+  }
+  .cover { border-bottom: 3px solid #1a1a1a; padding-bottom: 20px; margin-bottom: 28px; }
+  .brand { font-weight: 800; letter-spacing: .18em; font-size: 13px; color: #4a9eff; }
+  h1 { font-size: 30px; margin: 10px 0 6px; }
+  h2 { font-size: 19px; margin: 30px 0 12px; }
+  h3 { font-size: 15px; margin: 22px 0 8px; }
+  .meta { color: #555; font-size: 13px; margin: 0; }
+  .lede { color: #555; font-size: 13px; max-width: 68ch; }
+
+  .score-block { display: flex; gap: 26px; align-items: center; margin: 26px 0 8px; }
+  .grade { border: 4px solid; border-radius: 12px; padding: 14px 22px; text-align: center; }
+  .grade-letter { font-size: 46px; font-weight: 800; line-height: 1; }
+  .grade-score { font-size: 13px; font-weight: 600; }
+  .grade-text h2 { margin: 0 0 6px; }
+  .grade-text p { margin: 0; color: #333; }
+
+  table { width: 100%; border-collapse: collapse; font-size: 13px; margin-bottom: 14px; }
+  th, td { text-align: left; padding: 7px 10px; border-bottom: 1px solid #e3e3e3; }
+  th { background: #f5f5f5; font-size: 11px; text-transform: uppercase; letter-spacing: .05em; }
+  .num { text-align: right; }
+  .mono { font-family: "SF Mono", Consolas, monospace; }
+  tfoot th { background: none; border-top: 2px solid #1a1a1a; }
+
+  .pill { color: #fff; padding: 2px 9px; border-radius: 10px; font-size: 10px; font-weight: 700; }
+  .pill.band { background: #34495e; }
+
+  .bar-cell { width: 45%; }
+  .bar { background: #eee; border-radius: 4px; height: 8px; overflow: hidden; }
+  .bar-fill { height: 100%; }
+
+  .finding { border-left: 4px solid; padding: 12px 16px; margin-bottom: 16px; background: #fafafa;
+             page-break-inside: avoid; }
+  .finding-head { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+  .finding-head h3 { margin: 0; flex: 1; font-size: 15px; }
+  .rank { background: #1a1a1a; color: #fff; width: 22px; height: 22px; border-radius: 50%;
+          display: inline-flex; align-items: center; justify-content: center;
+          font-size: 11px; font-weight: 700; }
+  .summary { margin: 8px 0; font-weight: 600; }
+  .rationale, .remediation { margin: 8px 0; font-size: 13px; }
+  .facts { display: grid; grid-template-columns: 110px 1fr; gap: 3px 12px; font-size: 12px;
+           margin: 10px 0; }
+  .facts dt { color: #666; font-weight: 600; }
+  .facts dd { margin: 0; }
+  .command { background: #1a1a1a; color: #4ade80; padding: 9px 12px; border-radius: 5px;
+             font-size: 11px; overflow-x: auto; white-space: pre-wrap; word-break: break-all; }
+
+  tr.fail td { background: #fdf2f2; }
+  .rate { font-weight: 400; font-size: 12px; color: #555; margin-left: 8px; }
+  .clean { color: #1e8449; font-weight: 600; }
+
+  footer { margin-top: 36px; padding-top: 14px; border-top: 1px solid #ddd;
+           font-size: 11px; color: #777; }
+
+  .page-break { page-break-before: always; }
+  @media print { body { padding: 0; } .finding { background: none; } }
+"""

@@ -14,6 +14,7 @@ Scenario isolation is maintained two ways, and both matter:
     the catalogue query and cascade delete simple.
 """
 
+import json
 import logging
 from collections.abc import Iterable
 
@@ -35,10 +36,24 @@ class GraphBuilder:
 
     # ── Scenario ──────────────────────────────────────────────────────────────
 
-    def create_scenario(self, scenario: str) -> None:
+    def create_scenario(self, scenario: str, metadata: dict | None = None) -> None:
+        """
+        Create or refresh a scenario node.
+
+        `metadata` carries the account facts that are not graph structure — MFA
+        status, access key ages, the password policy — which the findings rules
+        need but which have no natural node or edge representation. It is stored
+        as JSON on the Scenario node so it travels with the scenario and is
+        removed with it.
+        """
         neo4j_client.run_write(
-            "MERGE (s:Scenario {name: $scenario}) SET s.updated_at = datetime()",
-            {"scenario": scenario},
+            """
+            MERGE (s:Scenario {name: $scenario})
+            SET s.updated_at = datetime()
+            FOREACH (_ IN CASE WHEN $metadata IS NULL THEN [] ELSE [1] END |
+                SET s.metadata = $metadata)
+            """,
+            {"scenario": scenario, "metadata": json.dumps(metadata) if metadata else None},
         )
 
     def delete_scenario(self, scenario: str) -> dict:
